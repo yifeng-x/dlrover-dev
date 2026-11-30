@@ -1,0 +1,140 @@
+"""Measurements for the cluster overview and its immutable baseline snapshots."""
+import hashlib
+import json
+import math
+import os
+from collections import defaultdict
+from statistics import median
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+from .aggregate import aggregate_plan, group_events
+from .jct import durations, statistics
+from .low_code import finished_tasks
+from .store import StoreUnavailable, finite
+
+
+def mock_gpu_metrics(cluster, pool, start, end):
+    # Stable for preview/save and for repeated requests of the same period.
+    scope = hashlib.sha256((cluster + "\0" + pool).encode()).digest()[0]
+    series = [round(65 + 12 * math.sin(scope + (start + (end-start)*i/24)/3600), 1)
+              for i in range(24)]
+    return dict(gpu_source="mock", gpu_series=series, gpu_coverage=100,
+                gpu_utilization=round(sum(series)/len(series), 2))
+
+
+def gpu_metrics(cluster, pool, start, end):
+    url = os.getenv("DLROVER_GPU_UTILIZATION_URL", "").strip()
+    if not url:
+        return mock_gpu_metrics(cluster, pool, start, end)
+
+    params = urlencode(dict(cluster=cluster, resource_pool=pool, start=start, end=end))
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("Invalid GPU utilization endpoint")
+        query = "&".join(filter(None, (parts.query, params)))
+        endpoint = parts._replace(query=query, fragment="").geturl()
+        request = Request(endpoint, headers={"Accept": "application/json"})
+        with urlopen(request, timeout=8) as response:
+            payload = response.read(1024 * 1024 + 1)
+        if len(payload) > 1024 * 1024:
+            raise ValueError("GPU response too large")
+        data = json.loads(payload)
+        if not isinstance(data, dict):
+            raise ValueError("Invalid GPU response")
+        series = data.get("gpu_series")
+        if not isinstance(series, list) or "gpu_utilization" not in data:
+            raise ValueError("Missing GPU metrics")
+        average = data["gpu_utilization"]
+        coverage = data.get("gpu_coverage")
+        if any(v is not None and not (finite(v) and 0 <= v <= 100)
+               for v in [average, coverage, *series]):
+            raise ValueError("Invalid GPU percentage")
+        return dict(gpu_source="mock" if data.get("gpu_source") == "mock" else "api",
+                    gpu_utilization=average, gpu_coverage=coverage, gpu_series=series)
+    except (OSError, ValueError) as exc:
+        raise StoreUnavailable("GPU utilization query failed") from exc
+
+
+def sync_platform_tasks(store, local, tasks):
+    # Caller scopes both lists to the same cluster. Never join by display name.
+    matches = defaultdict(list)
+    for job in local:
+        if job.get("platform_type") in ("low_code", "kubernetes", None):
+            matches[job.get("platform_task_id") or job["uid"]].append(job)
+
+    updates = []
+    for task in tasks:
+        linked = matches[task["platform_task_id"]]
+        if len(linked) != 1 or task.get("schedule_type") != "弹性调度":
+            continue
+        job = linked[0]
+        values = (task["submitted_at"], task["completed_at"], task["queue_seconds"], task["resource_pool"])
+        previous = tuple(job.get(k) for k in (
+            "platform_submitted_at", "platform_completed_at", "queue_seconds", "resource_pool"))
+        if job.get("job_type") not in (None, "ElasticJob"):
+            continue
+        if values != previous or job.get("job_type") is None:
+            updates.append((*values, job["uid"]))
+            job["job_type"] = "ElasticJob"
+    if updates:
+        store.update_platform_tasks(updates)
+    return matches
+
+
+def period_metrics(service, cluster, pool, start, end, cutoff):
+    tasks = finished_tasks(cluster, pool, start, end)
+    local = service.store.jobs(cluster=cluster)
+    matches = sync_platform_tasks(service.store, local, tasks)
+    task_pools = {t["platform_task_id"]: t["resource_pool"] for t in tasks}
+    activity = {}
+    for job in local:
+        task_id = job.get("platform_task_id") or job["uid"]
+        if job.get("platform_type") == "high_code":
+            continue
+        job_pool = job.get("resource_pool")
+        if len(matches[task_id]) == 1:
+            job_pool = task_pools.get(task_id, job_pool)
+        if pool and job_pool != pool:
+            continue
+        if finite(job.get("completed_at")) and job["completed_at"] < start:
+            continue
+        if finite(job.get("submitted_at")) and job["submitted_at"] >= end:
+            continue
+        _, records = service.store.read(job["uid"])
+        completed = []
+        for key, group in group_events([r for r in records if r["occurred_at"] <= cutoff]).items():
+            event = aggregate_plan(key, group)[0]
+            if start <= event["occurred_at"] < end and event["execution_status"] == "completed":
+                completed.append(event)
+        activity[job["uid"]] = dict(
+            expanded=sum(e["type"] == "expand" for e in completed),
+            shrunk=sum(e["type"] == "shrink" for e in completed),
+            adjusted=len(completed), effective=sum(e["conclusion"] == "accepted" for e in completed),
+            complete=False,
+        )
+    for task in tasks:
+        linked = matches[task["platform_task_id"]]
+        job = linked[0] if len(linked) == 1 else {}
+        job_type = {"弹性调度": "ElasticJob", "普通调度": "Common"}.get(
+            task["schedule_type"], job.get("job_type")
+        )
+        enabled = False if job_type == "Common" else job.get("elasticity_enabled")
+        if enabled is None:
+            enabled = {"普通调度": False, "弹性调度": True}.get(task["schedule_type"])
+        task.update(uid=job.get("uid") or "low_code:" + quote(cluster, safe="") + ":" + quote(task["platform_task_id"], safe=""),
+                    job_type=job_type, dlrover_uid=job.get("uid") if job.get("job_type") == "ElasticJob" else None, namespace=job.get("namespace", ""),
+                    actual_seconds=durations(task, cutoff)["actual_seconds"],
+                    elasticity_enabled=None if enabled is None else bool(enabled))
+    stats = statistics(tasks, cutoff)
+    metrics = {k: stats[k] for k in (
+        "total_jobs", "measured_jobs", "mean_seconds", "p50_seconds", "p95_seconds"
+    )}
+    waits = [t["queue_seconds"] for t in tasks if t["queue_seconds"] is not None]
+    metrics.update(gpu_metrics(cluster, pool, start, end))
+    metrics.update(queue_source="low_code", queue_p50_seconds=median(waits) if waits else None,
+                   queue=dict(jobs=sum(w > 0 for w in waits) if len(waits)==len(tasks) else None,
+                              waitMinutes=round(sum(waits)/60, 2) if len(waits)==len(tasks) else None, gpus=None),
+                   effective_events=sum(a["effective"] for a in activity.values()))
+    return {"metrics": metrics, "activity": activity, "jobs": tasks}

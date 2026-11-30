@@ -24,6 +24,7 @@ from sqlalchemy.exc import OperationalError, TimeoutError
 
 from dlrover.dashboard.elastic.db import Database
 from dlrover.dashboard.elastic.models import (
+    ClusterBaseline,
     ElasticEvent,
     ElasticJob,
 )
@@ -238,16 +239,18 @@ def test_orm_models_compile_to_existing_mysql_schema():
     from sqlalchemy.dialects import mysql
     from sqlalchemy.schema import CreateTable
 
-    from dlrover.dashboard.elastic.models import (
-        ElasticEvent,
-        ElasticJob,
-    )
 
     dialect = mysql.dialect()
     job_ddl = str(CreateTable(ElasticJob.__table__).compile(dialect=dialect))
     event_ddl = str(
         CreateTable(ElasticEvent.__table__).compile(dialect=dialect)
     )
+    baseline = ClusterBaseline.__table__
+    baseline_ddl = str(CreateTable(baseline).compile(dialect=dialect))
+    assert "payload LONGTEXT NOT NULL" in baseline_ddl
+    assert "utf8mb4_bin" in baseline_ddl
+    assert list(baseline.primary_key.columns.keys()) == ["id"]
+    assert any(index.name == "ix_cluster_baselines_cluster" for index in baseline.indexes)
     assert "DEFAULT 'unknown'" in job_ddl
     assert "utf8mb4_bin" in job_ddl
     assert "BIGINT UNSIGNED NOT NULL AUTO_INCREMENT" in event_ddl
@@ -267,7 +270,7 @@ def test_orm_models_compile_to_existing_mysql_schema():
     )
     upsert = str(session.execute.call_args.args[0].compile(dialect=dialect))
     query = str(session.scalars.call_args.args[0].compile(dialect=dialect))
-    assert "ON DUPLICATE KEY UPDATE uid = elastic_jobs.uid" in upsert
+    assert "ON DUPLICATE KEY UPDATE uid = jobs.uid" in upsert
     assert "FOR UPDATE" in query
 
 
@@ -342,3 +345,19 @@ def test_orm_round_trip_updates_ordering_and_rollback(tmp_path, monkeypatch):
         assert store.database.engine.pool.checkedout() == 0
     finally:
         store.close()
+
+
+def test_mysql_baseline_snapshot_round_trip(mysql):
+    snapshot_id = uuid.uuid4().hex
+    cluster = "test-" + snapshot_id
+    snapshot = dict(id=snapshot_id, cluster=cluster, resource_pool="共享资源池",
+                    kind="disabled", name="中文对比基线", metrics={"gpu_series": [50.5] * 14000})
+    try:
+        assert mysql.save_baseline(snapshot) == snapshot
+        assert mysql.save_baseline(snapshot) == snapshot
+        assert mysql.baselines(cluster, "disabled", "共享资源池") == [snapshot]
+        assert mysql.baselines(cluster.upper(), "disabled", "共享资源池") == []
+        assert mysql.baselines(cluster, "enabled", "共享资源池") == []
+    finally:
+        with mysql.connect() as session:
+            session.execute(delete(ClusterBaseline).where(ClusterBaseline.id == snapshot_id))

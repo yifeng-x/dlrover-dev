@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from dlrover.dashboard.elastic.store import EventStore
-from dlrover.dashboard.elastic.reconcile import reconcile
+from dlrover.dashboard.elastic.kubernetes_jobs import reconcile
 from dlrover.dashboard.elastic.jct import statistics
 
 
@@ -13,11 +13,11 @@ class ClassificationTest(unittest.TestCase):
             store = EventStore(Path(directory) / "jobs.db")
             item = dict(metadata=dict(uid="u", name="same", creationTimestamp="2026-01-01T00:00:00Z",
                                       annotations={"dlrover.io/elasticity-enabled": "false"}))
-            reconcile(store, [item], "c", "n", "ElasticJob", now=1800000000)
+            reconcile(store, [item], "c", "n", {"u"}, now=1800000000)
             self.assertIsNone(store.jobs()[0]["elasticity_enabled"])
-            reconcile(store, [], "c", "n", "ElasticJob", now=1800000001)
+            reconcile(store, [], "c", "n", {"u"}, now=1800000001)
             self.assertEqual(store.jobs()[0]["status"], "cancelled")
-            reconcile(store, [item], "c", "n", "ElasticJob", now=1800000002)
+            reconcile(store, [item], "c", "n", {"u"}, now=1800000002)
             self.assertEqual(store.jobs()[0]["status"], "cancelled")
             self.assertEqual(statistics(store.jobs(), 1800000003)["measured_jobs"], 0)
 
@@ -26,9 +26,9 @@ class ClassificationTest(unittest.TestCase):
             store = EventStore(Path(directory) / "jobs.db")
             item = dict(metadata=dict(uid="u", name="no-elastic",
                                       creationTimestamp="2026-01-01T00:00:00Z"))
-            reconcile(store, [item], "c", "n", "ElasticJob", now=1800000000)
+            reconcile(store, [item], "c", "n", {"u"}, now=1800000000)
             self.assertIsNone(store.jobs()[0]["elasticity_enabled"])
-            reconcile(store, [], "other", "n", "ElasticJob", now=1800000001)
+            reconcile(store, [], "other", "n", {"u"}, now=1800000001)
             self.assertEqual(store.jobs()[0]["status"], "running")
 
     def test_classification_from_real_configuration(self):

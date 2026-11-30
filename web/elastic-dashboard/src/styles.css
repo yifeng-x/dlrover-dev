@@ -339,3 +339,10 @@ h2{font-weight:750}
 .task-page .task-filters { flex-wrap: wrap; gap: 10px 18px; align-items: center; }
 .task-page .task-filters label { min-width: 0; gap: 8px; white-space: nowrap; }
 .task-page .task-filters select { min-width: 130px; max-width: 100%; }
+
+.task-sync-status {
+  display: block;
+  margin: 6px 0 12px;
+  color: #53647a;
+  font-size: 12px;
+}

@@ -53,6 +53,9 @@ class ElasticJob(Base):
     submitted_at = Column(Double)
     completed_at = Column(Double)
     lifecycle_observed_at = Column(Double)
+    platform_submitted_at = Column(Double)
+    platform_completed_at = Column(Double)
+    queue_seconds = Column(Double)
     resource_pool = Column(String(512))
     job_type = Column(String(512))
     platform_type = Column(String(512))
@@ -99,6 +102,10 @@ class ElasticEvent(Base):
 
 class ClusterBaseline(Base):
     __tablename__ = "cluster_baselines"
+    __table_args__ = (
+        Index("ix_cluster_baselines_cluster", "cluster"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_bin"},
+    )
     id = Column(String(64), primary_key=True)
     cluster = Column(identifier(), nullable=False)
-    payload = Column(Text, nullable=False)
+    payload = Column(Text().with_variant(mysql.LONGTEXT(), "mysql"), nullable=False)

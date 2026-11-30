@@ -410,7 +410,8 @@ def test_prometheus_mapping_rejects_cross_job_and_nonfinite():
         PrometheusBenefits.parse(body, expected)
 
 
-def test_http_end_to_end_internal_ingestion(store):
+def test_http_end_to_end_internal_ingestion(store, monkeypatch):
+    monkeypatch.setattr("dlrover.dashboard.elastic.overview.finished_tasks", lambda *_: [])
     server = ElasticAPI(("0.0.0.0", 0), DashboardService(store))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -469,6 +470,16 @@ def test_http_end_to_end_internal_ingestion(store):
         dashboard = call("/api/v1/elastic/jobs/uid-1/dashboard")
         assert dashboard["job"]["status"] == "completed"
         assert dashboard["jct"]["actual_seconds"] == 150
+        monkeypatch.setenv("DLROVER_GPU_UTILIZATION_URL", base + "/api/v1/elastic/mock/gpu-utilization")
+        overview = call("/api/v1/elastic/overview?cluster=c&start=50&end=201")
+        assert overview["metrics"]["mean_seconds"] is None
+        assert overview["metrics"]["gpu_source"] == "mock"
+        monkeypatch.setenv("DLROVER_GPU_UTILIZATION_URL", base + "/missing-gpu-provider")
+        with pytest.raises(HTTPError) as unavailable:
+            call("/api/v1/elastic/overview?cluster=c&start=50&end=201")
+        assert unavailable.value.code == 503
+        assert overview["activity"]["uid-1"]["effective"] == 0
+        assert call("/api/v1/elastic/mock/gpu-utilization?cluster=c&start=50&end=201")["gpu_series"] == overview["metrics"]["gpu_series"]
         assert (
             call("/api/v1/elastic/jct-statistics?cluster=c&namespace=ns")[
                 "mean_seconds"

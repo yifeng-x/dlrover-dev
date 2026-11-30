@@ -98,6 +98,10 @@ def job_metadata(job):
     for key in ("resource_pool", "job_type", "platform_type", "platform_task_id"):
         if key in job:
             result[key] = text(job[key], key) if job[key] is not None else None
+    if result.get("job_type") == "Job":
+        result["job_type"] = "Common"
+    if result.get("job_type") not in (None, "Common", "ElasticJob"):
+        raise ValueError("Invalid job_type")
     if "elasticity_enabled" in job:
         value = job["elasticity_enabled"]
         if value is not None and not isinstance(value, bool):
@@ -131,6 +135,9 @@ class EventStore:
             """)
 
             columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
+            for key in ("platform_submitted_at", "platform_completed_at", "queue_seconds"):
+                if key not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {key} REAL")
             for key in ("resource_pool", "job_type", "platform_type", "platform_task_id", "elasticity_enabled"):
                 if key not in columns:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {key} " +
@@ -216,11 +223,19 @@ class EventStore:
             )
         return True
 
-    def jobs(self):
+    def update_platform_tasks(self, updates):
+        with self.connect() as db:
+            db.executemany("""UPDATE jobs SET job_type='ElasticJob', platform_submitted_at=?, platform_completed_at=?,
+                queue_seconds=?, resource_pool=COALESCE(?,resource_pool) WHERE uid=?""", updates)
+
+    def jobs(self, **filters):
+        if filters.keys() - {"cluster", "resource_pool", "job_type"}:
+            raise ValueError("Invalid job filter")
+        where = " AND ".join(k + "=?" for k in filters)
         with self.connect() as db:
             return [
                 dict(row)
-                for row in db.execute("SELECT * FROM jobs ORDER BY name,uid")
+                for row in db.execute("SELECT * FROM jobs" + (" WHERE " + where if where else "") + " ORDER BY name,uid", tuple(filters.values()))
             ]
 
     def read(self, uid):
@@ -242,7 +257,7 @@ class EventStore:
 
     def save_baseline(self, snapshot):
         with self.connect() as db:
-            db.execute("INSERT OR IGNORE INTO cluster_baselines VALUES(?,?,?)",
+            db.execute("INSERT INTO cluster_baselines (id, cluster, payload) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
                        (snapshot["id"], snapshot["cluster"], json.dumps(snapshot)))
             return json.loads(db.execute("SELECT payload FROM cluster_baselines WHERE id=?",
                                          (snapshot["id"],)).fetchone()[0])
@@ -263,6 +278,7 @@ class EventStore:
         with self.connect() as db:
             db.execute("SELECT uid FROM jobs LIMIT 1").fetchall()
             db.execute("SELECT seq FROM events LIMIT 1").fetchall()
+            db.execute("SELECT id FROM cluster_baselines LIMIT 1").fetchall()
 
 
 def create_store(storage="mysql", path=None, environ=None):

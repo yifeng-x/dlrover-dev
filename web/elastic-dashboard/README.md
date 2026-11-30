@@ -10,8 +10,8 @@ npm run dev
 
 打开终端输出的本地地址（默认 http://127.0.0.1:5173）。
 
-- 默认**演示模式**，所有数据均明确标识为示例。`train-001` 展示完成作业，`train-002` 展示运行中及缺失数据。
-- 切换**真实 API**读取 `/api/v1/elastic/jobs` 和作业 dashboard 接口。聚合服务已实现，按[服务说明](../../dlrover/dashboard/elastic/README.md)启动并导入真实事件；可用 `?mode=api` 直接进入真实模式。失败时显示错误，绝不自动混入 mock。
+- `?mode=demo` 进入**演示模式**，所有数据均明确标识为示例。`train-001` 展示完成作业，`train-002` 展示运行中及缺失数据。
+- 默认使用**真实 API**，读取 `/api/v1/elastic/jobs` 和作业 dashboard 接口。聚合服务已实现，按[服务说明](../../dlrover/dashboard/elastic/README.md)启动并导入真实事件；可用 `?mode=api` 直接进入真实模式。集群 GPU 使用率暂用明确标记的模拟数据。
 - 本地 `/api` 由 Vite 代理到 `http://127.0.0.1:8080`，可修改 `vite.config.ts`。生产构建需要部署侧配置同源反向代理和登录鉴权，浏览器不保存 SwanLab/Prometheus 服务令牌。
 - 也可在启动时设置 `DLROVER_ELASTIC_API_URL=http://127.0.0.1:18080` 指向其他本地后端端口；这是 Vite 服务端配置，不注入浏览器。
 - 时间范围只筛选事件与趋势；顶部 JCT、最新评估及全生命周期次数保持任务级口径。
@@ -30,15 +30,4 @@ npm run preview
 
 生产聚合服务使用 MySQL，并通过 K8s ClusterIP Service 暴露；部署方法见 [MySQL + Kubernetes](../../deploy/elastic-dashboard/README.md)。聚合服务为内部接口，无需 read/ingest token；前端通过平台同源代理访问。
 
-## 精简集群对比
-
-默认进入“集群总览”，选择集群及基线/实验的提交日期窗口，展示平均 JCT、
-P50/P95 三张卡片和对比图；“任务分析”保留原有看板。日期采用上海时区，
-结束日期不含，任务在窗口后完成仍计入。刷新重取两组统计。
-真实模式调用已有 `jct-statistics` 接口的新提交时间参数，无需数据库迁移。
-需先通过 job-snapshots 接入全部任务（包括非弹性任务）的生命周期。
-阶段标签不代表系统已核验弹性开关，前后变化也不直接代表算法收益。
-任务分析页原有时间范围仍仅作用于事件与趋势。
-
-集群与任务页的完整本地 HTTP mock 演示步骤、测试矩阵及演讲流程：
-[Showcase 测试说明](../../docs/design/elastic-dashboard-showcase-test-cn.md)。
+集群总览和基线预览共用低开平台的完成任务、排队数据及 DLRover 事件，按所选周期取数。已唯一关联组件 UID 的 ElasticJob 可从任务明细进入弹性任务分析，查看 DLRover 趋势、事件及评估证据。数据口径及服务端配置见[集群总览与基线指标](../../dlrover/dashboard/elastic/README.md#集群总览与基线指标)。

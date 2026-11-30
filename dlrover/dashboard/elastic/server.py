@@ -21,7 +21,10 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from dlrover.python.common.log import default_logger as logger
 
+from .task_sync import TaskSync, sync_scope
 from .baselines import preview
+from .overview import mock_gpu_metrics, period_metrics
+from .store import finite
 from .store import StoreUnavailable
 
 
@@ -33,6 +36,12 @@ class ElasticAPI(ThreadingHTTPServer):
         self.service = service
         self.draining = False
         super().__init__(address, Handler)
+        self.task_sync = TaskSync(service.store)
+
+    def server_close(self):
+        super().server_close()
+        if hasattr(self, "task_sync"):
+            self.task_sync.close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -90,6 +99,13 @@ class Handler(BaseHTTPRequestHandler):
             except (StoreUnavailable, sqlite3.Error):
                 return self.send_json(503, {"status": "not_ready"})
         try:
+            if path == "/api/v1/elastic/task-sync":
+                self.operation = "task-sync-status"
+                try:
+                    scope = sync_scope({k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()})
+                except (ValueError, TypeError):
+                    return self.send_json(422, {"code": "INVALID_FILTER"})
+                return self.send_json(200, self.server.task_sync.status(scope))
             if path == "/api/v1/elastic/baselines":
                 self.operation = "baselines"
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
@@ -98,9 +114,30 @@ class Handler(BaseHTTPRequestHandler):
                     query.get("resource_pool", [None])[0],
                 )
                 return self.send_json(200, {"items": items})
+            if path in ("/api/v1/elastic/overview", "/api/v1/elastic/mock/gpu-utilization"):
+                self.operation = "cluster-overview"
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                try:
+                    cluster = query["cluster"][0]
+                    pool = query.get("resource_pool", [""])[0]
+                    start, end = float(query["start"][0]), float(query["end"][0])
+                    if not cluster or not (finite(start) and finite(end) and 0 <= start < end < 253402214400):
+                        raise ValueError("invalid scope")
+                except (KeyError, ValueError):
+                    return self.send_json(422, {"code": "INVALID_FILTER"})
+                if path.endswith("/mock/gpu-utilization"):
+                    self.operation = "mock-gpu-utilization"
+                    return self.send_json(200, mock_gpu_metrics(cluster, pool, start, end))
+                service = self.server.service
+                return self.send_json(200, period_metrics(
+                    service, cluster, pool, start, end, service.clock()))
             if path == "/api/v1/elastic/jobs":
                 self.operation = "jobs"
-                return self.send_json(200, self.server.service.jobs())
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                if any(k not in ("job_type", "cluster", "resource_pool") or len(v) != 1
+                       or not v[0] or len(v[0]) > 512 for k, v in query.items()):
+                    return self.send_json(422, {"code": "INVALID_FILTER"})
+                return self.send_json(200, self.server.service.jobs(**{k: v[0] for k, v in query.items()}))
             if path == "/api/v1/elastic/jct-statistics":
                 self.operation = "jct-statistics"
                 query = parse_qs(
@@ -145,6 +182,7 @@ class Handler(BaseHTTPRequestHandler):
         self.operation = "unknown"
         path = urlsplit(self.path).path
         if path not in (
+            "/api/v1/elastic/task-sync",
             "/api/v1/elastic/baselines",
             "/api/v1/elastic/baselines/preview",
             "/api/v1/elastic/events",
@@ -164,6 +202,12 @@ class Handler(BaseHTTPRequestHandler):
             if len(raw) != length:
                 raise ValueError("Incomplete body")
             value = json.loads(raw)
+            if path == "/api/v1/elastic/task-sync":
+                if not isinstance(value, dict) or not isinstance(value.get("force", False), bool):
+                    return self.send_json(422, {"code": "INVALID_FILTER"})
+                scope = sync_scope(value)
+                state = self.server.task_sync.request(scope, value.get("force", False))
+                return self.send_json(202 if state["state"] == "running" else 200, state)
             if path.startswith("/api/v1/elastic/baselines"):
                 try:
                     snapshot = preview(self.server.service, value)

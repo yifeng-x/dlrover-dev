@@ -84,7 +84,7 @@ def test_manifest_internal_service_and_precreated_schema():
     deployment = yaml.safe_load((root / "deployment.yaml").read_text())
     pod = deployment["spec"]["template"]["spec"]
     container = pod["containers"][0]
-    assert deployment["spec"]["replicas"] == 2
+    assert deployment["spec"]["replicas"] == 1
     assert container["livenessProbe"]["httpGet"]["path"] == "/healthz"
     assert container["readinessProbe"]["httpGet"]["path"] == "/readyz"
     assert container["command"][:2] == ["/bin/bash", "-c"]

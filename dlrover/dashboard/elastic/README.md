@@ -28,7 +28,7 @@ POST /api/v1/elastic/job-snapshots
 
 补录日志时，由采集器提取 `VerticalElasticEvent ` 后的原始 JSON，逐条 POST events。必须保留 event_id：重复记录返回 HTTP 200 且 inserted=false，内容冲突返回 422，临时存储故障返回 503，可重试。单事件最大 1 MiB。服务不提供独立日志导入或 SQLite 导出命令。
 
-平台通过 job-snapshots 同步真实生命周期，例如：
+job-snapshots 接收组件生命周期。例如：
 
 ```json
 {
@@ -83,24 +83,17 @@ MySQL 仅保存弹性事件、事件中的资源快照和任务生命周期/JCT�
 
 口径是实际运行容器的资源分配，包含空闲 GPU；MIG 按实例计数，不折算整卡。SwanLab 吞吐历史仍待接入。
 
-## 临时 Master 生命周期上报（仅联调）
+## Master 任务采集和任务分析
 
-测试任务的 Master 可设置：
+提交 ElasticJob 时，在 Master 容器的环境变量中配置 `DLROVER_MASTER_LIFECYCLE_URL` 后默认异步登记 ElasticJob；只配置标准事件地址 `DLROVER_ELASTIC_EVENT_URL` 时自动推导同服务的 `/api/v1/elastic/job-snapshots`。显式设置 `DLROVER_MASTER_LIFECYCLE_ENABLED=false` 可关闭生命周期上报。未配置看板地址的任务不发送上报请求。每分钟重送运行快照，正常完成或失败时发送终态。进入弹性任务分析或刷新时，Dashboard 后台线程按命名空间核对仍在运行的任务。使用 POST /api/v1/elastic/task-sync 触发，GET 同路径读取同步状态。
 
-```text
-DLROVER_MASTER_LIFECYCLE_ENABLED=true
-DLROVER_MASTER_LIFECYCLE_URL=http://elastic-dashboard.dlrover.svc.cluster.local:8080/api/v1/elastic/job-snapshots
-```
+弹性任务分析从组件库查询 `GET /api/v1/elastic/jobs?job_type=ElasticJob`，支持 `cluster`、`resource_pool` 筛选。详情按组件 UID 获取。平台任务与组件任务按集群和平台 ID 唯一关联；未同步的弹性任务在集群总览显示“任务信息待同步”。平台起止时间、累计排队秒数和资源池回填到 jobs；完整平台时间给出实测 JCT，只有 CR 创建到组件完成时间时展示组件观测耗时。存量 MySQL 需执行 `migrate_platform_timing.sql`。
 
-默认关闭，不新增表、不修改平台接口。读取已有 args.raw_job 的 ElasticJob UID 和
-creationTimestamp，UID必须匹配。缺失/非法创建时间保留null，不用Master启动时间替代。
-进入Master运行循环时上报running，每60秒补报相同快照；明确成功/失败后生成完整终态。
-每次发送最多尝试2次，保留快照时间；网络在daemon线程执行，退出最多等待2秒。
-中断或无法确定结果的退出不补造成功，需人工补录。强杀、网络故障、重启无法保证终态送达。
-终态判断由训练结果分支产生，不由通用stop()推断。已终止任务不要重新启动Master继续上报。
+### 集群总览与基线指标
 
-该数据口径是CR创建至Master确认完成，缺少平台创建前等待，也不覆盖Master尚未启动的任务。
-目前接口不保存来源字段，必须在测试范围和报告明确注明来源，两阶段采用一致口径。
-同一任务禁止平台和临时Master双写：当前后端仅按快照时间新旧处理，不提供来源优先级。
-平台就绪后关闭开关，确认旧Master已经停止发送，再由平台补报完整生命周期。
-修改环境配置不会热更新已有进程；最简单是等待旧测试任务结束后切换。
+在服务端配置 `DLROVER_LOW_CODE_FINISHED_TASK_URL=http://<平台地址>/api/metrics-manage/v1/finished-task-list`。服务通过 GET 传入 `cluster`、`resource_pool`、`startDate` 和 `endDate`，时间按北京时间格式化为 `YYYY-MM-DD HH:mm:ss`。低开平台的 `scheduleType` 决定任务类型：弹性调度对应 `ElasticJob`，普通调度对应 `Common`。集群总览统计两类任务，弹性任务分析仅展示 ElasticJob（含关闭弹性的 ElasticJob）。仅处理成功响应中的 low_code 记录，按集群和任务 ID 去重。平台故障时总览提示暂不可用；基线预览和保存均需要成功取数。
+
+- 总览 `GET /api/v1/elastic/overview` 接收集群、资源池、Unix 秒 `start` 和 `end`。以完成时间归属左闭右开周期。实测 JCT 等于 finishTime 减 createdTime；排队 P50 使用 totalQueueTime（秒）。排队明细统计本期完成任务中发生等待的任务数和累计等待时长，接口缺少等待 GPU 数时显示空值。
+- 服务端通过 `DLROVER_GPU_UTILIZATION_URL` 指定独立的 GPU 使用率 GET 接口。部署配置默认指向 `http://127.0.0.1:8080/api/v1/elastic/mock/gpu-utilization`；本地未配置时直接使用同一模拟数据生成函数。切换真实服务时替换该 URL 并重启服务。集群总览和基线快照都传入 `cluster`、`resource_pool`、`start`、`end`（Unix 秒）。响应示例为 `{"gpu_source":"mock","gpu_utilization":65,"gpu_coverage":100,"gpu_series":[60,70]}`，其中序列为周期内等间距采样，百分数取 0–100，缺失值用 null。真实服务可返回 `gpu_source: "api"`。已配置接口失败时返回数据不可用。任务级 GPU 数仍使用 DLRover 监控。
+- 有效次数统计指定范围内 DLRover 执行完成且收益评估已采纳的调整计划。通过 ElasticJob 的 `low_code_platform_task_id` 标签关联平台 taskId；无唯一关联时只展示平台生命周期和排队信息。事件数据为已记录次数。
+- 基线预览与保存使用相同数据源和选定基线周期。快照内容在保存时发生变化会要求重新预览。高开平台暂未接入。

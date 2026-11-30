@@ -38,10 +38,26 @@ def choice(value, allowed, default="unknown"):
     return value if value in allowed else default
 
 
+def task_timing(job):
+    start, end = job.get("platform_submitted_at"), job.get("platform_completed_at")
+    if finite(start) and finite(end) and 0 <= start <= end:
+        status = job["status"] if job["status"] in ("failed", "cancelled") else "completed"
+        return dict(
+            job, 
+            submitted_at=start, 
+            completed_at=end, 
+            status=status, 
+            timing_source="platform"
+        )
+    return dict(job, timing_source="component")
+
+
 def public_job(job):
+    if job.get("job_type") == "Job":
+        job = dict(job, job_type="Common")
     return {
         key: (bool(job[key]) if key == "elasticity_enabled" and job.get(key) is not None else job.get(key))
-        for key in ("uid", "name", "cluster", "namespace", "status", "resource_pool", "job_type", "platform_type", "platform_task_id", "elasticity_enabled", "submitted_at", "completed_at")
+        for key in ("queue_seconds", "timing_source", "uid", "name", "cluster", "namespace", "status", "resource_pool", "job_type", "platform_type", "platform_task_id", "elasticity_enabled", "submitted_at", "completed_at")
     }
 
 
@@ -388,11 +404,11 @@ class DashboardService:
     def __init__(self, store, prometheus=None, clock=time.time):
         self.store, self.prometheus, self.clock = store, prometheus, clock
 
-    def jobs(self):
+    def jobs(self, **filters):
         now = self.clock()
         return {"items": [
             dict(public_job(job), actual_seconds=durations(job, now)["actual_seconds"])
-            for job in self.store.jobs()
+            for job in map(task_timing, self.store.jobs(**filters))
         ]}
 
     def jct_statistics(self, cluster=None, namespace=None, submitted_from=None, submitted_to=None, elasticity_enabled=None):
@@ -441,6 +457,7 @@ class DashboardService:
 
     def dashboard(self, uid):
         job, raw = self.store.read(uid)
+        job = task_timing(job)
         now = self.clock()
         jct = durations(job, now)
         baseline = estimate_baseline(job, raw)

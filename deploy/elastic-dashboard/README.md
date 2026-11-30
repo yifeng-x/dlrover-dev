@@ -1,10 +1,10 @@
 # 弹性聚合服务部署
 
-内部链路：`Master → ClusterIP Service → 聚合 Pod → MySQL`。使用已有 namespace；默认两个副本，无接口令牌、建表 Job 和数据卷。
+内部链路：`Master → ClusterIP Service → 聚合 Pod → MySQL`。使用已有 namespace；默认单副本，无接口令牌、建表 Job 和数据卷。
 
 ## 准备
 
-1. 在已有 MySQL 8.x 数据库执行 [schema.sql](../../dlrover/dashboard/elastic/schema.sql)。运行账号需要 elastic_jobs、elastic_events 的 SELECT、INSERT、UPDATE 权限。GPU 周期采样仅由 Prometheus 保存。
+1. 新库执行 [schema.sql](../../dlrover/dashboard/elastic/schema.sql)。已有 `jobs` 的库执行 [migrate_baselines.sql](../../dlrover/dashboard/elastic/migrate_baselines.sql)，可重复执行。仍使用旧表名 `elastic_jobs` 的库先执行一次 [migrate_jobs.sql](../../dlrover/dashboard/elastic/migrate_jobs.sql)。已有库还需执行 [migrate_platform_timing.sql](../../dlrover/dashboard/elastic/migrate_platform_timing.sql)。运行账号需要 `jobs`、`elastic_events`、`cluster_baselines` 的 SELECT、INSERT、UPDATE 权限。真实 API 模式把确认的基线周期、场景和指标快照写入 `cluster_baselines.payload`，部署后可通过 `SHOW CREATE TABLE cluster_baselines` 核对表结构。
 2. 在 [configmap.yaml](configmap.yaml) 填写数据库连接参数和 Prometheus 地址，实际密码按现有内部配置流程注入，不提交到仓库。
 3. 构建并推送镜像，将 [deployment.yaml](deployment.yaml) 的 `image` 改为实际地址：
 
@@ -28,21 +28,30 @@ python -m dlrover.dashboard.elastic --host 0.0.0.0 --port 8080
 
 ```bash
 kubectl -n dlrover apply \
+  -f deploy/elastic-dashboard/serviceaccount.yaml \
   -f deploy/elastic-dashboard/configmap.yaml \
   -f deploy/elastic-dashboard/deployment.yaml \
   -f deploy/elastic-dashboard/service.yaml
 kubectl -n dlrover rollout status deployment/elastic-dashboard --timeout=300s
 ```
 
-Master 镜像需包含异步事件发送代码，配置：
+在各训练命名空间应用 [training-namespace-rbac.yaml](training-namespace-rbac.yaml)，授权 Dashboard ServiceAccount 只读列出该命名空间的 ElasticJob。若 Dashboard 位于其他命名空间，调整 RoleBinding 的 subjects.namespace。设置 `DLROVER_CLUSTER` 与本地 Kubernetes 集群的 Master 标识一致。升级已部署 CronJob 的环境时，停用旧的 `elastic-dashboard-reconcile` CronJob。
 
-```text
-DLROVER_ELASTIC_EVENT_URL=http://elastic-dashboard.dlrover.svc.cluster.local:8080/api/v1/elastic/events
+真实 API 模式进入弹性任务分析或切换范围时先读组件库，再按需后台同步。5 分钟内的成功结果直接复用，手动刷新可立即同步，同一范围内的并发请求共用进度。首次查询最近 24 小时，后续查询从最近成功时间回退 5 分钟；查看历史完成任务时补查对应日期。同步状态保存在进程内，Pod 重启后重新取数；任务、事件和基线仍保存于 MySQL。无用户请求时不定时轮询。
+
+提交 ElasticJob 时，将下面的变量加入 `spec.replicaSpecs.dlrover-master.template.spec.containers` 中实际运行 Master 的容器的 `env`：
+
+```yaml
+env:
+  - name: DLROVER_ELASTIC_EVENT_URL
+    value: "http://elastic-dashboard.dlrover.svc.cluster.local:8080/api/v1/elastic/events"
 ```
+
+Master 从该标准事件 URL 推导同服务的生命周期上报地址。若生命周期使用独立地址，在同一容器中显式设置 `DLROVER_MASTER_LIFECYCLE_URL`；可用 `DLROVER_MASTER_LIFECYCLE_ENABLED=false` 关闭该任务的生命周期上报。地址变更时更新任务提交模板，新建 Master Pod 从环境变量读取新地址。
 
 Master 在独立后台线程每 10 秒只读查询本任务 Worker Pod 并更新内存指标，Prometheus 拉取 `/metrics`。此流程不依赖上述事件 URL。GPU 曲线需要在 ConfigMap 设置 `DLROVER_PROMETHEUS_URL` 并配置 Prometheus 抓取 Master，建议间隔 10 秒；长期回溯需保证历史保留时间。
 
-平台向 `/api/v1/elastic/job-snapshots` 同步生命周期；前端 `/api` 同源代理到上述 Service 的 8080 端口，页面使用 `?mode=api`。更换 namespace 时同步修改 Service 地址。内部调用无需 Authorization 请求头。
+Master 向 `/api/v1/elastic/job-snapshots` 上报组件生命周期；前端 `/api` 同源代理到上述 Service 的 8080 端口，页面使用 `?mode=api`。更换 namespace 时同步修改 Service 地址。内部调用无需 Authorization 请求头。
 
 ## 故障隔离
 

@@ -51,7 +51,7 @@ def _template_enabled(job):
 
 def classify_job(job, *, master_enabled=None):
     metadata = job.get("metadata") or {}
-    kind = job.get("kind") or MASTER_JOB_TYPE
+    kind = MASTER_JOB_TYPE if (job.get("kind") or MASTER_JOB_TYPE) == MASTER_JOB_TYPE else "Common"
     enabled = False
     if kind == MASTER_JOB_TYPE:
         enabled = master_enabled if master_enabled is not None else _template_enabled(job)
@@ -61,5 +61,9 @@ def classify_job(job, *, master_enabled=None):
     log = logger.warning if enabled is None else logger.debug
     log("Job classification job_uid=%s job_type=%s source=%s elasticity_enabled=%s",
         metadata.get("uid"), kind, source, enabled)
+    platform_id = (metadata.get("labels") or {}).get("low_code_platform_task_id")
+    if isinstance(platform_id, str) and platform_id.strip():
+        return dict(job_type=kind, platform_type="low_code",
+                    platform_task_id=platform_id.strip(), elasticity_enabled=enabled)
     return dict(job_type=kind, platform_type="kubernetes",
                 platform_task_id=metadata.get("uid"), elasticity_enabled=enabled)

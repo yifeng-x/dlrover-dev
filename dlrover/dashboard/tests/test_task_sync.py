@@ -1,0 +1,89 @@
+import json
+import threading
+import time
+from urllib.request import Request, urlopen
+
+import pytest
+
+from dlrover.dashboard.elastic.aggregate import DashboardService
+from dlrover.dashboard.elastic.server import ElasticAPI
+from dlrover.dashboard.elastic.store import EventStore, StoreUnavailable
+from dlrover.dashboard.elastic.task_sync import TaskSync, synchronize
+
+
+def test_http_sync_coalesces_requests_and_retains_last_success(tmp_path):
+    store = EventStore(tmp_path / "jobs.db")
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    clock = [1000]
+
+    def sync(store, scope, previous, now):
+        calls.append((scope, previous, now))
+        entered.set()
+        assert release.wait(3)
+        if len(calls) == 2:
+            raise StoreUnavailable("offline")
+
+    with ElasticAPI(("127.0.0.1", 0), DashboardService(store)) as server:
+        server.task_sync.close()
+        server.task_sync = TaskSync(store, sync, lambda: clock[0])
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        endpoint = f"http://127.0.0.1:{server.server_port}/api/v1/elastic/task-sync"
+
+        def post(force=False):
+            body = json.dumps(dict(cluster="c", force=force)).encode()
+            with urlopen(Request(endpoint, data=body), timeout=2) as response:
+                return json.load(response)
+
+        def finish():
+            for _ in range(100):
+                with urlopen(endpoint + "?cluster=c", timeout=2) as response:
+                    data = json.load(response)
+                if data["state"] != "running":
+                    return data
+                time.sleep(0.01)
+            pytest.fail("sync did not finish")
+
+        try:
+            assert post()["state"] == "running"
+            assert entered.wait(1)
+            assert post(force=True)["state"] == "running"
+            release.set()
+            assert finish() == dict(state="done", last_success_at=1000)
+            clock[0] += 10
+            assert post()["cached"]
+            assert len(calls) == 1
+            post(force=True)
+            assert finish() == dict(state="failed", last_success_at=1000)
+            post()
+            assert finish()["last_success_at"] == 1010
+            clock[0] += 300
+            post()
+            assert finish()["last_success_at"] == 1310
+            assert len(calls) == 4
+        finally:
+            release.set()
+            server.shutdown()
+
+
+def test_scoped_sync_historical_window_and_kubernetes_failures(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "jobs.db")
+    for uid, pool in (("a", "A"), ("b", "B")):
+        store.register(dict(job_uid=uid, namespace="train", cluster="c", job_type="ElasticJob",
+                            resource_pool=pool, status="running", lifecycle_observed_at=2))
+    windows = []
+    def fetch(cluster, pool, start, end):
+        windows.append((cluster, pool, start, end))
+        return []
+    monkeypatch.setattr("dlrover.dashboard.elastic.task_sync.finished_tasks", fetch)
+    monkeypatch.setenv("DLROVER_CLUSTER", "c")
+    response = {"items": [], "metadata": {"continue": "more"}}
+    monkeypatch.setattr("dlrover.dashboard.elastic.task_sync.cluster_elasticjobs", lambda ns: response)
+    with pytest.raises(StoreUnavailable):
+        synchronize(store, ("c", "A", 1), 800000, 900000)
+    assert windows == [("c", "A", 799700, 900000), ("c", "A", 86400, 172800)]
+    assert [j["status"] for j in store.jobs()] == ["running", "running"]
+    response["metadata"] = {}
+    synchronize(store, ("c", "A", ""), None, 900000)
+    assert windows[-1] == ("c", "A", 813600, 900000)
+    assert [j["status"] for j in store.jobs()] == ["cancelled", "running"]

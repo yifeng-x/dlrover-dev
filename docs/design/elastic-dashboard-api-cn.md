@@ -328,17 +328,9 @@ status 支持 cancelled，取消任务不参与已完成 JCT。
 统计接口支持 elasticity_enabled=true/false，并返回参与该组的任务明细。
 
 Kubernetes 任务按 Master 显式启动参数判断弹性配置。
-普通 Job 自动归为关闭弹性。使用以下命令周期同步：
+普通 Job 自动归为关闭弹性。进入弹性任务分析或刷新时，Dashboard 后台线程回填低开平台数据，再核对本集群中仍在运行且缺少平台完成记录的 ElasticJob。
+取得所属命名空间的完整列表并确认 UID 已消失后，将任务标记为 cancelled。查询失败或列表不完整时保留已有状态。取消任务不参与完成 JCT。
 
-```sh
-python -m dlrover.dashboard.elastic.reconcile --context YOUR_CONTEXT --cluster YOUR_CLUSTER --namespace YOUR_NAMESPACE
-```
-
-使用 API 相同的 MySQL 环境变量。同步读取完整 ElasticJob / Job 列表，
-仅将该集群、命名空间及类型中已登记且仍 running、但资源已不存在的记录标为 cancelled。
-API 读取失败时不更新状态。删除仅能确认作业已不在集群，不能恢复丢失的成功终态；
-因此该记录不参与完成 JCT。已经删除且缺少类型的历史任务需按 UID 核实后通过快照接口补录取消状态。
-不要与临时 Master 生命周期上报同时作为生命周期写入方运行。
 
 ### 小时级测试窗口与分类字段补齐
 
@@ -353,7 +345,7 @@ Kubernetes 同步从 Master 容器启动命令读取同一配置；无法获取�
 平台可在提交时用这两个参数计算布尔值并随任务快照写入。
 
 已经存在的空字段不会仅因页面刷新而自动补齐：升级上报端后接收新快照，
-或对仍存在的 CR 运行 reconcile。相同生命周期时间戳的相同快照允许补齐分类。
+或由 Dashboard 按需核对仍在运行的 ElasticJob。相同生命周期时间戳的相同快照允许补齐分类。
 已经删除的历史 CR 无法从 Kubernetes 恢复配置，需根据原始任务配置按 UID 补录快照。
 任务明细展示当前集群全部已登记任务，即使分类未知或不在窗口内，也展示排除说明。
 

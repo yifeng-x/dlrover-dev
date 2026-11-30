@@ -1,0 +1,111 @@
+"""On-demand, process-local synchronization of the task analysis read model."""
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from dlrover.python.common.log import default_logger as logger
+
+from .low_code import finished_tasks
+from .overview import sync_platform_tasks
+from .kubernetes_jobs import cluster_elasticjobs, reconcile
+from .store import StoreUnavailable
+
+
+def sync_scope(params):
+    cluster = params.get("cluster", "")
+    pool = params.get("resource_pool", "")
+    day = params.get("history_day", "")
+    if any(not isinstance(v, str) or len(v) > 512 for v in (cluster, pool)):
+        raise ValueError("Invalid scope")
+    if day != "":
+        day = int(day)
+        if not 0 <= day <= time.time() // 86400:
+            raise ValueError("Invalid history day")
+    return cluster, pool, day
+
+
+def synchronize(store, scope, previous, now):
+    cluster, pool, day = scope
+    local_cluster = os.getenv("DLROVER_CLUSTER", "default")
+    clusters = [cluster] if cluster else sorted(
+        {j["cluster"] for j in store.jobs(job_type="ElasticJob")} | {local_cluster}
+    )
+    incomplete = False
+    for name in clusters:
+        jobs = store.jobs(cluster=name)
+        start = max(0, previous - 300 if previous is not None else now - 86400)
+        try:
+            tasks = finished_tasks(name, pool, start, now)
+            if day != "" and day * 86400 < start:
+                tasks += finished_tasks(name, pool, day * 86400, min(start, (day + 1) * 86400))
+            sync_platform_tasks(store, jobs, tasks)
+        except Exception:
+            logger.exception("Platform task synchronization failed cluster=%r pool=%r", name, pool)
+            incomplete = True
+            continue
+        if name != local_cluster:
+            continue
+        running = [j for j in store.jobs(cluster=name, job_type="ElasticJob")
+                   if j["status"] == "running" and j.get("platform_completed_at") is None
+                   and (not pool or j.get("resource_pool") == pool)]
+        for namespace in sorted({j["namespace"] for j in running}):
+            try:
+                observed = time.time()
+                result = cluster_elasticjobs(namespace)
+                items = result["items"]
+                if not isinstance(items, list) or result.get("metadata", {}).get("continue"):
+                    raise ValueError("Incomplete Kubernetes list")
+                candidates = {j["uid"] for j in running if j["namespace"] == namespace}
+                reconcile(store, items, name, namespace, candidates, now=observed)
+            except Exception:
+                logger.exception("Task reconciliation failed cluster=%r namespace=%r", name, namespace)
+                incomplete = True
+    if incomplete:
+        raise StoreUnavailable("Task synchronization incomplete")
+
+
+class TaskSync:
+    def __init__(self, store, run=synchronize, clock=time.time):
+        self.store, self.run, self.clock = store, run, clock
+        self.lock = threading.Lock()
+        self.states = {}
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dashboard-task-sync")
+
+    def close(self):
+        self.worker.shutdown(wait=True, cancel_futures=True)
+
+    def status(self, scope):
+        with self.lock:
+            return dict(self.states.get(scope, {"state": "idle", "last_success_at": None}))
+
+    def request(self, scope, force=False):
+        with self.lock:
+            now = self.clock()
+            old = self.states.get(scope, {})
+            previous = old.get("last_success_at")
+            if old.get("state") == "running":
+                return dict(old)
+            if not force and old.get("state") == "done" and now - previous < 300:
+                return dict(old, cached=True)
+            if scope not in self.states and len(self.states) >= 256:
+                idle = next((key for key, state in self.states.items() if state["state"] != "running"), None)
+                if idle is None:
+                    raise StoreUnavailable("Task synchronization queue full")
+                del self.states[idle]
+            state = {"state": "running", "last_success_at": previous}
+            self.states[scope] = state
+            self.worker.submit(self._run, scope, previous)
+            return dict(state)
+
+    def _run(self, scope, previous):
+        started = self.clock()
+        try:
+            self.run(self.store, scope, previous, started)
+        except Exception:
+            logger.exception("Task synchronization incomplete scope=%r", scope)
+            result = {"state": "failed", "last_success_at": previous}
+        else:
+            result = {"state": "done", "last_success_at": started}
+        with self.lock:
+            self.states[scope] = result

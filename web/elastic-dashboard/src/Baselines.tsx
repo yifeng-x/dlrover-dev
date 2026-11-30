@@ -5,10 +5,10 @@ import {loadDashboard, requestJson, RequestError, type Mode} from './api';
 import {demoJobs, demoDashboard} from './demo';
 import {change} from './Cluster';
 import './overview.css';
-import {dateTime, isEffectiveEvent, type Job} from './model';
+import {dateTime, isEffectiveEvent, jobSchema, type Job} from './model';
 
-type QueueSnapshot = {jobs:number; waitMinutes:number; gpus:number};
-type Metrics = {gpu_coverage?:number|null;queue?:QueueSnapshot;gpu_utilization?:number|null; queue_p50_seconds?:number|null; effective_events?:number|null; total_jobs:number; measured_jobs:number; mean_seconds:number|null; p50_seconds:number|null; p95_seconds:number|null};
+type QueueSnapshot = {jobs:number|null; waitMinutes:number|null; gpus:number|null};
+type Metrics = {gpu_source?:string;queue_source?:string;gpu_series?:(number|null)[];gpu_coverage?:number|null;queue?:QueueSnapshot;gpu_utilization?:number|null; queue_p50_seconds?:number|null; effective_events?:number|null; total_jobs:number; measured_jobs:number; mean_seconds:number|null; p50_seconds:number|null; p95_seconds:number|null};
 type Snapshot = {id:string; name:string; kind:string; resource_pool:string; strategy?:string; start:number; end:number; cutoff:number; metrics:Metrics};
 const names:Record<string,string> = {disabled:'非弹性基线', enabled:'弹性基线'};
 const local = (s:number)=>new Date((s+28800)*1000).toISOString().slice(0,16);
@@ -94,7 +94,7 @@ function CreateBaseline({demo,cluster,pool,start,end,initialKind,onClose,onSave}
     {kind==='enabled'&&<label>策略版本<input required value={strategy} onChange={e=>setStrategy(e.target.value)}/></label>}
     <label>周期开始（北京时间）<input required type="datetime-local" value={from} onChange={e=>setFrom(e.target.value)}/></label>
     <label>周期结束（不含）<input required type="datetime-local" value={to} onChange={e=>setTo(e.target.value)}/></label>
-    {kind!=='history'&&<label><input type="checkbox" required checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>人工确认该周期内全池{kind==='disabled'?'关闭弹性':'使用所填弹性策略'}</label>}
+    <label><input type="checkbox" required checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>人工确认该周期内全池{kind==='disabled'?'关闭弹性':'使用所填弹性策略'}</label>
     </fieldset>
     <section className="snapshot-preview" aria-labelledby="snapshot-heading">
       <div className="snapshot-heading">
@@ -105,7 +105,7 @@ function CreateBaseline({demo,cluster,pool,start,end,initialKind,onClose,onSave}
       {preview&&<>
         <div className="snapshot-grid">{[
           ['平均 JCT',preview.metrics.mean_seconds==null?null:minuteValue(preview.metrics.mean_seconds),'分钟'],
-          ['GPU 平均使用率',preview.metrics.gpu_utilization,'%'],
+          [preview.metrics.gpu_source==='mock'?'GPU 平均使用率（模拟）':'GPU 平均使用率',preview.metrics.gpu_utilization,'%'],
           ['排队时长 P50',preview.metrics.queue_p50_seconds==null?null:minuteValue(preview.metrics.queue_p50_seconds),'分钟'],
           ['有效弹性总次数',preview.metrics.effective_events,'次'],
         ].map(([label,value,unit])=><div key={label}><span>{label}</span><strong>{value??'—'} {value!=null&&<em>{unit}</em>}</strong></div>)}</div>
@@ -138,7 +138,7 @@ function demoQueueAt(end:number){
 function exampleBaselines(pool:string):Snapshot[]{
   return Object.entries(names).map(([kind,name],i)=>({
     id:'demo-'+kind,name,kind,resource_pool:pool,start:demoEnd-(i+2)*day,end:demoEnd-(i+1)*day,cutoff:demoEnd,
-    metrics:{queue:demoQueueAt(demoEnd-(i+1)*day),total_jobs:20,measured_jobs:18,mean_seconds:[7200,6000,6600][i],p50_seconds:5700,p95_seconds:9000,
+    metrics:{queue:demoQueueAt(demoEnd-(i+1)*day),total_jobs:20,measured_jobs:18,mean_seconds:[7200,6000][i],p50_seconds:5700,p95_seconds:9000,
       gpu_utilization:[56,68][i],gpu_coverage:[98,99][i],queue_p50_seconds:[720,600][i],effective_events:[0,6][i]}
   }));
 }
@@ -148,7 +148,7 @@ type DemoForm = Pick<Snapshot,'name'|'kind'|'resource_pool'|'start'|'end'> & {cl
 function demoPreview(form:DemoForm):Snapshot{
   const {name,kind,start,end,resource_pool,strategy,cluster}=form;
   if(!(start>=0 && start<end && end<=demoEnd)) throw new Error('请选择演示统计截止时间前已结束的周期');
-  if(kind!=='history'&&!form.confirmed) throw new Error('请确认该周期的弹性配置');
+  if(!form.confirmed) throw new Error('请确认该周期的弹性配置');
   const scoped=demoJobs.filter(j=>j.cluster===cluster && (!resource_pool || j.resource_pool===resource_pool));
   const jobs=scoped.filter(j=>j.submitted_at>=start && j.submitted_at<end);
   const preset=exampleBaselines(resource_pool).find(b=>b.start===start && b.end===end);
@@ -194,7 +194,7 @@ function useActivity(mode:Mode, ids:string[],start:number,end:number){
   return result;
 }
 
-function GpuTrend({current,baseline,start,end}:{current:number|null;baseline:number|null;start:number;end:number}){
+function GpuTrend({current,baseline,start,end,real}:{real?:{mockLabel:string;current:(number|null)[];baseline:(number|null)[]};current:number|null;baseline:number|null;start:number;end:number}){
   const duration=end-start;
   const panelRef=useRef<HTMLElement>(null);
   const [chartWidth,setChartWidth]=useState(675);
@@ -206,13 +206,20 @@ function GpuTrend({current,baseline,start,end}:{current:number|null;baseline:num
     return ()=>observer.disconnect();
   },[]);
   const [hover,setHover]=useState<{index:number;x:number;y:number}|null>(null);
-  // Both curves and the hover readout use the same demo samples.
-  const points=Array.from({length:25},(_,i)=>{
+  const points = real ? Array.from({length:24},(_,i)=>({
+    x:50+600*i/24,current:real.current[i]??null,baseline:real.baseline[i]??null,
+  })) : Array.from({length:25},(_,i)=>{
     const offset=4*Math.sin(i*Math.PI/6);
     return {x:50+i*25,current:current===null?null:current+offset,baseline:baseline===null?null:baseline+offset};
   });
   const y=(value:number)=>132-value*1.12;
-  const line=(key:'current'|'baseline')=>points.flatMap(p=>p[key]===null?[]:[p.x+','+y(p[key])]).join(' ');
+  function curve(key:'current'|'baseline'){
+    return points.map((p,i)=>{
+      const value=p[key];
+      if(value===null)return '';
+      return (i===0 || points[i-1][key]===null?'M':'L')+p.x+','+y(value);
+    }).join(' ');
+  }
   const active=hover?points[hover.index]:null;
   const days = duration / day;
   const divisions = days >= 2 ? Math.min(7, Math.floor(days)) : 4;
@@ -224,11 +231,14 @@ function GpuTrend({current,baseline,start,end}:{current:number|null;baseline:num
   const tickIntervals=Math.max(1,Math.min(divisions,Math.floor(plotWidth/spacing)));
   const labelY=angled ? 147+labelWidth*0.25 : 151;
   const tipWidth=172;
-  return <section ref={panelRef} className="panel"><h2>GPU 使用率趋势</h2>{current===null?<p className="trend-empty">当前周期暂无 GPU 使用率采样</p>:
+  return <section ref={panelRef} className="panel"><h2>GPU 使用率趋势 {real?.mockLabel&&<small className="badge blue">{real.mockLabel}</small>}</h2>{points.every(p=>p.current===null&&p.baseline===null)?<p className="trend-empty">当前周期暂无 GPU 使用率采样</p>:
     <svg viewBox={`0 0 675 ${angled ? Math.ceil(labelY+labelWidth*0.25+12) : 162}`} role="img" aria-label="GPU 使用率，按周期内经过时间对齐">
       {[0,25,50,75,100].map(n=><g key={n}><text x="42" y={136-n*1.12} textAnchor="end">{n}%</text><path d={`M50 ${132-n*1.12}h600`} stroke="#e3e8ee"/></g>)}
-      {baseline!==null&&<polyline points={line('baseline')} stroke="#9ca3af" fill="none" strokeWidth="2"/>}
-      <polyline points={line('current')} stroke="#176afa" fill="none" strokeWidth="3"/>
+      {(['baseline','current'] as const).map(key=><g key={key}>
+        <path d={curve(key)} stroke={key==='current'?'#176afa':'#9ca3af'} fill="none" strokeWidth={key==='current'?3:2}/>
+        {points.map((p,i)=>p[key]!==null && points[i-1]?.[key]==null && points[i+1]?.[key]==null &&
+          <circle key={i} cx={p.x} cy={y(p[key])} r="2" fill={key==='current'?'#176afa':'#9ca3af'}/>)}
+      </g>)}
       {Array.from({length:tickIntervals+1}, (_,i)=>{
         const fraction=i/tickIntervals;
         const at=start+duration*fraction;
@@ -249,7 +259,7 @@ function GpuTrend({current,baseline,start,end}:{current:number|null;baseline:num
         onPointerMove={event=>{
           const bounds=event.currentTarget.getBoundingClientRect();
           const fraction=Math.max(0,Math.min(1,(event.clientX-bounds.left)/bounds.width));
-          setHover({index:Math.round(fraction*(points.length-1)),x:50+600*fraction,
+          setHover({index:Math.min(points.length-1,Math.round(fraction*24)),x:50+600*fraction,
             y:20+112*(event.clientY-bounds.top)/bounds.height});
         }} onPointerLeave={()=>setHover(null)} onPointerCancel={()=>setHover(null)}/>
       {active&&hover&&<g pointerEvents="none">
@@ -257,8 +267,8 @@ function GpuTrend({current,baseline,start,end}:{current:number|null;baseline:num
         {(['baseline','current'] as const).map(key=>active[key]!==null&&<circle key={key} cx={active.x} cy={y(active[key])} r="3.5" fill={key==='current'?'#176afa':'#9ca3af'} stroke="white"/>)}
         <g transform={`translate(${hover.x+tipWidth+10<=675?hover.x+10:hover.x-tipWidth-10},${Math.max(2,Math.min(90,hover.y-22))})`}>
           <rect width={tipWidth} height="66" rx="6" fill="white" stroke="#ccd8e7"/>
-          <text x="10" y="17" fontWeight="600">{dateTime(start+duration*hover.index/(points.length-1))}</text>
-          <text x="10" y="38" fill="#176afa">当前周期　{active.current?.toFixed(1)}%</text>
+          <text x="10" y="17" fontWeight="600">{dateTime(start+duration*hover.index/24)}</text>
+          <text x="10" y="38" fill="#176afa">当前周期　{active.current===null?'—':active.current.toFixed(1)+'%'}</text>
           <text x="10" y="55">对比基线　{active.baseline===null?'—':active.baseline.toFixed(1)+'%'}</text>
         </g>
       </g>}
@@ -295,7 +305,7 @@ function OverviewMetric({title,tip,icon:Icon,before,current,delta=null,deltaUnit
   </section>;
 }
 
-type Props={mode:Mode;jobs:Job[];loadingJobs:boolean;jobsFailed:boolean;onRefresh:()=>void;onJob:(uid:string)=>void};
+type Props={mode:Mode;jobs:Job[];loadingJobs:boolean;jobsFailed:boolean;onRefresh:()=>void;onJob:(job:Job)=>void};
 export default function Baselines({mode,jobs,loadingJobs,jobsFailed,onRefresh,onJob}:Props){
   const demo=mode==='demo';
   const [clusterChoice,setCluster]=useState(''),[pool,setPool]=useState('');
@@ -343,24 +353,44 @@ export default function Baselines({mode,jobs,loadingJobs,jobsFailed,onRefresh,on
   const start=range==='custom'?epoch(from):now-Number(range)*3600,end=range==='custom'?epoch(to):now;
   const valid=Number.isFinite(start)&&Number.isFinite(end)&&start<end;
   const scoped=jobs.filter(j=>j.cluster===cluster);
-  const rows=scoped.filter(j=>(!pool||j.resource_pool===pool)&&j.submitted_at!=null&&j.submitted_at>=start&&j.submitted_at<end);
-  const samples=rows.flatMap(j=>j.status==='completed'&&j.actual_seconds!=null?[j.actual_seconds]:[]);
-  const mean=samples.length?samples.reduce((a,b)=>a+b,0)/samples.length:null;
+  const demoRows=scoped.filter(j=>(!pool||j.resource_pool===pool)&&j.submitted_at!=null&&j.submitted_at>=start&&j.submitted_at<end);
+  const samples=demoRows.flatMap(j=>j.status==='completed'&&j.actual_seconds!=null?[j.actual_seconds]:[]);
+  const localMean=samples.length?samples.reduce((a,b)=>a+b,0)/samples.length:null;
   const baseline=items.find(b=>b.id===selected),base=baseline?.metrics;
-  const activity=useActivity(mode,rows.map(j=>j.uid),start,end);
-  const activityLoading=rows.some(j=>!(j.uid in activity));
+  const demoActivity=useActivity(mode,demo?demoRows.map(j=>j.uid):[],start,end);
+  const scope=new URLSearchParams({cluster,resource_pool:pool,start:String(start),end:String(end)}).toString();
+  type OverviewData={jobs:Job[];metrics:Metrics;activity:Record<string,Activity|null>};
+  const [response,setResponse]=useState<{scope:string;data:OverviewData}|null>(null);
+  const [phase,setPhase]=useState<'loading'|'ready'|'error'>('loading');
+  useEffect(()=>{
+    const controller=new AbortController();
+    setResponse(null);setPhase('loading');
+    if(!demo && cluster && valid){
+      requestJson('集群总览','/api/v1/elastic/overview?'+scope,{signal:controller.signal},
+        body=>({...body,jobs:jobSchema.array().parse(body.jobs)}) as OverviewData).then(data=>{
+          if(!controller.signal.aborted){setResponse({scope,data});setPhase('ready');}
+        }).catch(()=>{if(!controller.signal.aborted)setPhase('error');});
+    }
+    return ()=>controller.abort();
+  },[demo,cluster,scope,valid,now]);
+  const remote=response?.scope===scope?response.data:null;
+  const rows=demo?demoRows:remote?.jobs??[];
+  const mean=demo?localMean:remote?.metrics.mean_seconds??null;
+  const activity=demo?demoActivity:remote?.activity??{};
+  const activityLoading=(demo||!!remote)&&rows.some(j=>!(j.uid in activity));
   const effective=rows.reduce((n,j)=>n+(activity[j.uid]?.effective??0),0);
   const partial=rows.some(j=>!activity[j.uid]?.complete);
   const showDemo=demo&&rows.length>0;
-  const gpu=showDemo?72:null, queue=showDemo?480:null;
-  const currentQueue=demo&&cluster&&valid?demoQueueAt(end):undefined;
+  const gpu=showDemo?72:remote?.metrics.gpu_utilization??null, queue=showDemo?480:remote?.metrics.queue_p50_seconds??null;
+  const mockGpuPeriods = [remote?.metrics.gpu_source==='mock' && '当前周期', base?.gpu_source==='mock' && '基线'].filter(Boolean).join('、');
+  const currentQueue=demo&&cluster&&valid?demoQueueAt(end):remote?.metrics.queue;
   const delta=change(base?.mean_seconds??null,mean);
   function choose(id:string){setSelected(id);localStorage.setItem(selectionKey,id);}
   const period=(a:number,b:number)=>local(a).slice(5).replace('T',' ')+' – '+local(b).slice(5).replace('T',' ');
   const visible=rows.filter(j=>filter==='all'||(filter==='adjusted'?activity[j.uid]?.adjusted:activity[j.uid]?.effective));
   return <div className="overview">
-    <section className="cluster-filters"><label>集群<select value={cluster} onChange={e=>{setCluster(e.target.value);setPool('');}}>{[...new Set([cluster,...jobs.map(j=>j.cluster)].filter(Boolean))].map(c=><option key={c}>{c}</option>)}</select></label>
-    <label>资源池<select value={pool} onChange={e=>setPool(e.target.value)}><option value="">全部资源池</option>{[...new Set(scoped.flatMap(j=>j.resource_pool?[j.resource_pool]:[]))].map(p=><option key={p}>{p}</option>)}</select></label>
+    <section className="cluster-filters"><label>集群{!demo?<><input aria-label="集群名称" key={cluster} defaultValue={cluster} list="overview-clusters" placeholder="输入集群名称" onBlur={e=>{if(e.target.value.trim()!==cluster){setCluster(e.target.value.trim());setPool('');}}} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();}}/><datalist id="overview-clusters">{[...new Set(jobs.map(j=>j.cluster))].map(c=><option key={c} value={c}/>)}</datalist></>:<select value={cluster} onChange={e=>{setCluster(e.target.value);setPool('');}}>{[...new Set([cluster,...jobs.map(j=>j.cluster)].filter(Boolean))].map(c=><option key={c}>{c}</option>)}</select>}</label>
+    <label>资源池<select value={pool} onChange={e=>setPool(e.target.value)}><option value="">全部资源池</option>{[...new Set([pool,...scoped.concat(rows).flatMap(j=>j.resource_pool?[j.resource_pool]:[])].filter(Boolean))].map(p=><option key={p}>{p}</option>)}</select></label>
     <div className="range-field" role="group" aria-label="时间范围"><span>时间范围</span><div className="tabs">{[['24','最近24小时'],['168','最近7天'],['custom','自定义范围']].map(([k,v])=><button key={k} className={range===k?'selected':''} aria-pressed={range===k} onClick={()=>setRange(k)}>{v}</button>)}</div></div>
     {range==='custom'&&<div className="range-dates"><label>从<input aria-label="开始时间" type="datetime-local" value={from} onChange={e=>setFrom(e.target.value)}/></label><label>至<input aria-label="结束时间" type="datetime-local" value={to} onChange={e=>setTo(e.target.value)}/></label></div>}
     <button className="primary" disabled={!valid} onClick={()=>{setNow(demo?demoEnd:Math.floor(Date.now()/1000));onRefresh();}}>查询</button></section>
@@ -377,48 +407,50 @@ export default function Baselines({mode,jobs,loadingJobs,jobsFailed,onRefresh,on
     <div className="comparison-key"><i/>{baseline?names[baseline.kind]:'对比基线'} <i/>当前周期</div>
     <div className="overview-cards">
       <OverviewMetric title="平均 JCT" icon={Clock3} tip={{
-        meaning:'所选周期内提交、已完成且有实测 JCT 的任务，从提交到完成的平均时长。',
+        meaning:'所选周期内完成且有有效时间记录的任务，从提交到完成的平均时长。',
         formula:'平均 JCT = 各有效样本的（完成时间 − 提交时间）之和 ÷ 有效样本数。较基线变化率 =（当前值 − 基线值）÷ 基线值 × 100%。',
         purpose:'判断任务平均完成得是否更快。比较时可结合卡片下方的有效样本数。',
       }}
         before={minutes(base?.mean_seconds)} current={minutes(mean)} delta={delta} lower>
-        <small>有效样本　当前 {samples.length}/{rows.length} · 基线 {base?base.measured_jobs+'/'+base.total_jobs:'—'}</small>
+        <small>有效样本　当前 {demo?samples.length:remote?.metrics.measured_jobs??'—'}/{demo?rows.length:remote?.metrics.total_jobs??'—'} · 基线 {base?base.measured_jobs+'/'+base.total_jobs:'—'}</small>
       </OverviewMetric>
       <OverviewMetric title="GPU 平均使用率" icon={Cpu} tip={{
         meaning:'所选集群和资源池在统计周期内的 GPU 平均繁忙程度。',
         formula:'等间隔采样时，平均使用率 = 各 GPU 有效使用率样本之和 ÷ 有效样本数。当前值减去基线值，差值以百分点计。',
         purpose:'观察 GPU 空闲情况。结合平均 JCT，可以判断利用率提高时任务是否也更快完成。',
       }}
-        before={base?.gpu_utilization==null?'—':base.gpu_utilization+'%'} current={gpu==null?'—':gpu+'%'} deltaUnit=" 个百分点" delta={gpu!=null&&base?.gpu_utilization!=null?gpu-base.gpu_utilization:null} lower={false}/>
+        before={base?.gpu_utilization==null?'—':base.gpu_utilization+'%'} current={gpu==null?'—':gpu+'%'} deltaUnit=" 个百分点" delta={gpu!=null&&base?.gpu_utilization!=null?gpu-base.gpu_utilization:null} lower={false}>
+        {remote?.metrics.gpu_source==='mock'&&<small>GPU 数据来源：模拟接口</small>}
+      </OverviewMetric>
       <OverviewMetric title="排队时长 P50" icon={Timer} tip={{
         meaning:'有有效排队记录的任务中，约一半任务的等待时间不超过该值。',
-        formula:'单任务排队时长 = 开始运行时间 − 提交时间。P50 取有效时长的中位数，与基线的差值以分钟计。',
+        formula:'单任务排队时长取平台累计排队秒数。P50 取有效时长的中位数，与基线的差值以分钟计。',
         purpose:'判断典型任务能否更快开始运行。结合当前排队任务数，可观察积压情况。',
       }}
         before={minutes(base?.queue_p50_seconds)} current={minutes(queue)} deltaUnit=" 分钟" delta={queue!=null&&base?.queue_p50_seconds!=null?(queue-base.queue_p50_seconds)/60:null} lower/>
       <OverviewMetric title="有效弹性总次数" icon={Layers} tip={{
-        meaning:'所选周期内提交的任务中，统计同一周期内发生、执行完成且收益评估已采纳的弹性事件。',
+        meaning:'所选集群和资源池在周期内发生、执行完成且收益评估已采纳的 DLRover 弹性事件。',
         formula:'总次数 = 各任务的有效调整次数之和。一次调整的多个阶段合计 1 次。例如，同一任务先扩容、后缩容，两次调整均有效时计 2 次。记录不完整时只计已确认事件，无法确认时显示「—」。',
         purpose:'了解有效调整的频次，并通过「查看有效任务」定位发生调整的任务。',
       }}
-        current={activityLoading||loadingJobs||jobsFailed||(partial&&effective===0)?'—':effective+' 次'}>
+        current={!demo?(remote?.metrics.effective_events==null?'—':remote.metrics.effective_events+' 次'):activityLoading||loadingJobs||jobsFailed||(partial&&effective===0)?'—':effective+' 次'}>
         <button className="row-link" onClick={()=>{setDetail(true);setFilter('effective');document.getElementById('overview-tasks')?.scrollIntoView({block:'nearest'});}}>查看有效任务 →</button>
       </OverviewMetric>
     </div>
-    <div className="overview-trends"><GpuTrend current={gpu} baseline={base?.gpu_utilization??null} start={start} end={end}/><section className="panel"><h2>集群排队情况</h2>
-    <small className="muted">周期结束时仍在排队的任务 · 基线 → 当前</small>
+    <div className="overview-trends"><GpuTrend real={demo?undefined:{mockLabel:mockGpuPeriods && mockGpuPeriods+'模拟数据',current:remote?.metrics.gpu_series??[],baseline:base?.gpu_series??[]}} current={gpu} baseline={base?.gpu_utilization??null} start={start} end={end}/><section className="panel"><h2>集群排队情况</h2>
+    <small className="muted">{demo?'周期结束时仍在排队的任务':'周期内已完成任务的排队记录'} · 基线 → 当前</small>
     {([['jobs','集群排队任务数','个'],['waitMinutes','排队总时长','分钟'],['gpus','排队等待总GPU数','张']] as const).map(([key,label,unit])=>{
-      const previous=base?.queue?.[key], current=currentQueue?.[key];
+      const previous=demo||base?.queue_source==='low_code'?base?.queue?.[key]:null, current=currentQueue?.[key];
       const tone=comparisonTone(previous!=null && current!=null?current-previous:null,true);
-      return <p className="queue-line" key={key} title={key==='waitMinutes'?'各排队任务从进入队列到周期结束的等待时长之和':undefined}>
+      return <p className="queue-line" key={key} title={key==='waitMinutes'?(demo?'期末等待时长之和':'已完成任务的累计排队秒数之和 ÷ 60'):key==='gpus'&&!demo?'平台接口未提供等待 GPU 数':undefined}>
         {label}<span>{previous!=null?previous+' '+unit:'—'} → <b className={'queue-actual '+tone}>{current!=null?current+' '+unit:'—'}</b></span>
       </p>;
     })}</section></div>
     <section className="panel" id="overview-tasks"><div className="section-heading"><h2>任务明细</h2>{detail&&<div className="tabs" role="group" aria-label="任务明细筛选">{[['all','全部任务'],['adjusted','实际发生调整'],['effective','有效调整']].map(([k,v])=><button key={k} aria-pressed={filter===k} className={filter===k?'selected':''} onClick={()=>setFilter(k)}>{v}</button>)}</div>}<button className="row-link" aria-expanded={detail} onClick={()=>setDetail(!detail)}>{detail?'收起明细':'查看任务明细'}</button></div>
     {detail&&<div className="table-scroll"><table><thead><tr>{['任务名','弹性配置','实际调整','有效次数','实测 JCT','操作'].map(v=><th key={v}>{v}</th>)}</tr></thead><tbody>{visible.map(j=>{
       const a=activity[j.uid];
-      return <tr key={j.uid}><td>{j.name}</td><td>{j.elasticity_enabled==null?'待确认':j.elasticity_enabled?'开启':'关闭'}</td><td>{a?.adjusted?[`扩容 ${a.expanded} 次`,`缩容 ${a.shrunk} 次`].join('，'):a?.complete?'未发生':j.uid in activity?'记录不完整':'读取中…'}</td><td>{a?.effective|| (a?.complete?0:'—')}</td><td>{minutes(j.actual_seconds)}</td><td><button className="row-link" onClick={()=>onJob(j.uid)}>查看任务</button></td></tr>;
-    })}</tbody></table>{!visible.length&&<p className="empty">{loadingJobs||activityLoading?'正在加载任务…':jobsFailed?'作业列表暂不可用':'当前筛选下暂无任务'}</p>}</div>}</section>
+      return <tr key={j.uid}><td>{j.name}</td><td>{j.schedule_type && <small>{j.schedule_type}</small>}{j.elasticity_enabled==null?'待确认':j.elasticity_enabled?'开启':'关闭'}</td><td>{a?.adjusted?[`扩容 ${a.expanded} 次`,`缩容 ${a.shrunk} 次`].join('，'):a?.complete?'未发生':j.uid in activity?'记录不完整':demo?'读取中…':'暂无关联记录'}</td><td>{a?.effective|| (a?.complete?0:'—')}</td><td>{minutes(j.actual_seconds)}</td><td>{j.job_type==='ElasticJob'?(demo||j.dlrover_uid)?<button className="row-link" onClick={()=>onJob(j)}>弹性分析</button>:'任务信息待同步':'—'}</td></tr>;
+    })}</tbody></table>{!visible.length&&<p className="empty">{(demo?loadingJobs||activityLoading:cluster&&phase==='loading')?'正在加载任务…':(!demo&&phase==='error')?'低开平台任务数据暂不可用':demo&&jobsFailed?'作业列表暂不可用':'当前筛选下暂无任务'}</p>}</div>}</section>
     {open&&<CreateBaseline demo={demo} initialKind={kind} cluster={cluster} pool={pool} start={start} end={end} onClose={()=>setOpen(false)} onSave={(b,savedCluster)=>{
       const savedKey=mode+':baseline:'+JSON.stringify([savedCluster,pool]);
       if(demo){

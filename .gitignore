@@ -105,3 +105,6 @@ dmypy.json
 
 # agent
 .agents/
+
+# tmp
+tmp/

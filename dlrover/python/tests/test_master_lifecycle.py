@@ -64,3 +64,15 @@ def test_failure_has_no_completion_time():
     reporter.finish("failed")
     assert delivered[-1]["status"] == "failed"
     assert delivered[-1]["completed_at"] is None
+
+
+def test_dashboard_endpoint_enables_collection_unless_disabled(monkeypatch):
+    monkeypatch.delenv("DLROVER_MASTER_LIFECYCLE_ENABLED", raising=False)
+    monkeypatch.delenv("DLROVER_MASTER_LIFECYCLE_URL", raising=False)
+    monkeypatch.setenv("DLROVER_ELASTIC_EVENT_URL", URL.replace("job-snapshots", "events"))
+    monkeypatch.setattr(MasterLifecycle, "_send", lambda *_: None)
+    reporter = MasterLifecycle.start_if_enabled(args())
+    assert reporter.url == URL
+    reporter.finish()
+    monkeypatch.setenv("DLROVER_MASTER_LIFECYCLE_ENABLED", "false")
+    assert MasterLifecycle.start_if_enabled(args()) is None

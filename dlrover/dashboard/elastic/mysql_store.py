@@ -144,10 +144,19 @@ class MySQLEventStore:
             old.lifecycle_observed_at = observed
         return True
 
-    def jobs(self):
+    def update_platform_tasks(self, updates):
+        if updates:
+            with self.connect() as session:
+                session.connection().exec_driver_sql(
+                    "UPDATE jobs SET job_type='ElasticJob', platform_submitted_at=%s, platform_completed_at=%s, "
+                    "queue_seconds=%s, resource_pool=COALESCE(%s,resource_pool) WHERE uid=%s",
+                    updates,
+                )
+
+    def jobs(self, **filters):
         with self.connect() as session:
             jobs = session.scalars(
-                select(ElasticJob).order_by(
+                select(ElasticJob).filter_by(**filters).order_by(
                     ElasticJob.name,
                     ElasticJob.uid,
                 )
@@ -190,5 +199,7 @@ class MySQLEventStore:
 
     def health(self):
         with self.connect() as session:
-            session.execute(select(ElasticJob.uid).limit(1)).all()
+            session.execute(select(ElasticJob.uid, ElasticJob.platform_submitted_at,
+                                   ElasticJob.platform_completed_at, ElasticJob.queue_seconds).limit(1)).all()
             session.execute(select(ElasticEvent.seq).limit(1)).all()
+            session.execute(select(ClusterBaseline.id).limit(1)).all()

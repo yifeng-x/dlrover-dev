@@ -1,9 +1,9 @@
 # Copyright 2026 The DLRover Authors. All rights reserved.
 # Licensed under the Apache License, Version 2.0 (the "License");
 
-"""Temporary, opt-in lifecycle snapshots for integration testing only.
+"""Asynchronous component lifecycle snapshots for dashboard-enabled clusters.
 
-One writer per job is required. CR creation to Master-confirmed completion is
+CR creation to Master-confirmed completion is
 not platform submission-to-completion JCT. Delivery is bounded best effort.
 """
 
@@ -58,16 +58,20 @@ class MasterLifecycle:
         self._closed = False
         self._snapshot = self._make("running", None)
         self._thread = threading.Thread(target=self._run, daemon=True,
-                                        name="temporary-job-lifecycle")
+                                        name="master-job-lifecycle")
 
     @classmethod
     def start_if_enabled(cls, args):
-        if os.getenv("DLROVER_MASTER_LIFECYCLE_ENABLED", "false").strip().lower() != "true":
+        url = os.getenv("DLROVER_MASTER_LIFECYCLE_URL", "")
+        events = os.getenv("DLROVER_ELASTIC_EVENT_URL", "")
+        if not url and events.endswith("/api/v1/elastic/events"):
+            url = events.rsplit("/", 1)[0] + "/job-snapshots"
+        if not url or os.getenv("DLROVER_MASTER_LIFECYCLE_ENABLED", "true").strip().lower() != "true":
             return None
         try:
-            reporter = cls(args, os.getenv("DLROVER_MASTER_LIFECYCLE_URL", ""))
+            reporter = cls(args, url)
             reporter._thread.start()
-            logger.warning("Temporary Master lifecycle enabled: CR-to-Master timing; disable platform writer for these jobs")
+            logger.info("Master lifecycle reporting enabled job_uid=%s", args.job_uuid)
             return reporter
         except Exception:
             logger.exception("Master lifecycle initialization failed job_uid=%s",
