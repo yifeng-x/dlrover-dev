@@ -4,6 +4,14 @@ kind: ClusterRole
 metadata:
   name: default-role
 rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["kube-system"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["kubeadm-config"]
+    verbs: ["get"]
   - apiGroups:
       - ''
     resources:

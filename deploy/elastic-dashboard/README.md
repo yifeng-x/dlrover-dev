@@ -37,6 +37,8 @@ kubectl -n dlrover rollout status deployment/elastic-dashboard --timeout=300s
 
 在各训练命名空间应用 [training-namespace-rbac.yaml](training-namespace-rbac.yaml)，授权 Dashboard ServiceAccount 只读列出该命名空间的 ElasticJob。若 Dashboard 位于其他命名空间，调整 RoleBinding 的 subjects.namespace。设置 `DLROVER_CLUSTER` 与本地 Kubernetes 集群的 Master 标识一致。升级已部署 CronJob 的环境时，停用旧的 `elastic-dashboard-reconcile` CronJob。
 
+Master Pod 优先采用自身环境变量 `DLROVER_CLUSTER`。未设置时，Master 读取 `kube-system/kubeadm-config` 中的 `ClusterConfiguration.clusterName`；没有可用名称时采用 `kube-system` Namespace 的 UID。多个集群使用相同 kubeadm 名称，或平台使用自定义集群名时，请在 Master 和 Dashboard 配置同一个平台集群名。
+
 真实 API 模式进入弹性任务分析或切换范围时先读组件库，再按需后台同步。5 分钟内的成功结果直接复用，手动刷新可立即同步，同一范围内的并发请求共用进度。首次查询最近 24 小时，后续查询从最近成功时间回退 5 分钟；查看历史完成任务时补查对应日期。同步状态保存在进程内，Pod 重启后重新取数；任务、事件和基线仍保存于 MySQL。无用户请求时不定时轮询。
 
 提交 ElasticJob 时，将下面的变量加入 `spec.replicaSpecs.dlrover-master.template.spec.containers` 中实际运行 Master 的容器的 `env`：
@@ -106,3 +108,34 @@ Pod 启动后在挂载的源码目录执行 `npm ci` 并启动 Vite，依赖保�
 Pod 需要能拉取 Node 镜像并访问项目使用的 npm registry。浏览器打开
 `http://127.0.0.1:18080/?mode=api`。直接编辑共享卷上的前端源码，Vite 会检测改动并热更新。
 更新依赖清单后，执行 `kubectl -n dlrover rollout restart deployment/elastic-dashboard-web-dev` 重新安装依赖。
+
+### 用真实 ElasticJob 联调外部数据 mock
+
+前端选择「真实 API」。在测试用 Dashboard 的 ConfigMap 设置以下变量并重启
+Dashboard Pod。示例时间使用北京时间，请换为本次真实作业提交之前的历史时间。
+此流程会通过正常接口写入平台时间、模拟排队数据和基线，建议使用测试数据库。
+
+```yaml
+DLROVER_CLUSTER: "default"
+DLROVER_LOW_CODE_FINISHED_TASK_URL: "http://127.0.0.1:8080/api/metrics-manage/v1/finished-task-list"
+DLROVER_LOW_CODE_MOCK_BASELINE_START: "2026-11-25 09:00:00"
+DLROVER_LOW_CODE_MOCK_POOL: "A100 训练池"
+```
+
+- 修改集群名使其与 Master 上报值一致。设置基线开始时间后，本地低开模拟接口才可访问。
+  示例生成两条普通调度任务，分别于 10:00 和 10:30 完成，排队 0 秒和 300 秒。
+  选择当天 09:00–11:00 并确认该范围内没有弹性调整，预览并保存非弹性基线。
+  预期平均 JCT 为 70 分钟，有效完成样本为 2。
+- 真实任务沿用 Master 的事件和生命周期上报，提交时配置
+  `DLROVER_ELASTIC_EVENT_URL`。模拟低开接口只为组件已记录成功完成且具有起止时间的
+  ElasticJob 返回完成记录，使用平台任务 ID 或作业 UID、实际起止时间和资源池。
+  资源池缺失时使用示例配置的池，排队数据缺失时模拟 30 秒（最多为作业耗时）。
+  尚未同步到池的作业可先用「全部资源池」查看。等待 GPU 总数仍显示缺失。
+- 集群 GPU 使用率使用部署配置的 mock URL 或留空使用内置数据。
+  任务页的实际 GPU 数仍依赖 `DLROVER_PROMETHEUS_URL` 和 Master 指标抓取。
+  在 Master 使用 `DLROVER_SWANLAB_MOCK=true`、`DLROVER_SWANLAB_MOCK_FILE`
+  和指向候选性能 fixture 的 `DLROVER_BENEFIT_HTTP_URL` 执行真实调整。
+  [Master 配置、训练采样生成与手动触发步骤](../../docs/design/vertical-elastic-benefit-k8s-mock-test-cn.md)
+- 完成一次被采纳的调整并正常结束训练后，查询覆盖该事件和任务完成时间的当前周期。
+  核对有效次数、任务明细中的调整记录和「弹性分析」中的同一事件，再刷新查看保存的基线。
+  接真实平台时移除 mock 基线开始时间，并将低开 URL 改为实际平台地址。

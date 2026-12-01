@@ -85,8 +85,10 @@ class TaskSync:
             old = self.states.get(scope, {})
             previous = old.get("last_success_at")
             if old.get("state") == "running":
+                logger.debug("Dashboard task sync already running scope=%r", scope)
                 return dict(old)
             if not force and old.get("state") == "done" and now - previous < 300:
+                logger.debug("Dashboard task sync reused cached result scope=%r", scope)
                 return dict(old, cached=True)
             if scope not in self.states and len(self.states) >= 256:
                 idle = next((key for key, state in self.states.items() if state["state"] != "running"), None)
@@ -95,10 +97,12 @@ class TaskSync:
                 del self.states[idle]
             state = {"state": "running", "last_success_at": previous}
             self.states[scope] = state
+            logger.info("Dashboard task sync queued scope=%r force=%s last_success_at=%s", scope, force, previous)
             self.worker.submit(self._run, scope, previous)
             return dict(state)
 
     def _run(self, scope, previous):
+        timer = time.monotonic()
         started = self.clock()
         try:
             self.run(self.store, scope, previous, started)
@@ -106,6 +110,8 @@ class TaskSync:
             logger.exception("Task synchronization incomplete scope=%r", scope)
             result = {"state": "failed", "last_success_at": previous}
         else:
+            logger.info("Dashboard task sync completed scope=%r duration_ms=%.0f",
+                        scope, (time.monotonic() - timer) * 1000)
             result = {"state": "done", "last_success_at": started}
         with self.lock:
             self.states[scope] = result

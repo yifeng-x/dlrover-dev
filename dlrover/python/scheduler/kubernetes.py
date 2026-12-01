@@ -16,6 +16,7 @@ import os
 import time
 from typing import Dict, Optional
 
+import yaml
 from kubernetes import client, config
 from kubernetes.utils.quantity import parse_quantity
 
@@ -207,6 +208,41 @@ class k8sClient(Singleton):
         self.setup_user_agent()
         self.api_instance = client.CustomObjectsApi()
         self._namespace = namespace
+
+    def get_cluster_name(self):
+        configured = os.getenv("DLROVER_CLUSTER", "").strip()
+        if configured:
+            return configured
+
+        if not os.getenv("KUBERNETES_SERVICE_HOST"):
+            try:
+                _, active = config.list_kube_config_contexts()
+                return active["context"]["cluster"]
+            except (config.ConfigException, KeyError, TypeError, OSError) as exc:
+                logger.warning("Cannot read active kubeconfig cluster: %s", exc)
+                return ""
+
+        try:
+            config_map = self.client.read_namespaced_config_map(
+                "kubeadm-config", "kube-system", _request_timeout=3
+            )
+            data = (config_map.data or {}).get("ClusterConfiguration", "")
+            settings = yaml.safe_load(data)
+            if isinstance(settings, dict):
+                name = settings.get("clusterName")
+                if isinstance(name, str) and name.strip():
+                    return name.strip()
+        except Exception as exc:
+            logger.warning("Cannot read kubeadm cluster name: %s", exc)
+
+        # Managed clusters may have no kubeadm config. The namespace UID
+        # provides a stable identity across jobs in the same cluster.
+        try:
+            namespace = self.client.read_namespace("kube-system", _request_timeout=3)
+            return namespace.metadata.uid or ""
+        except Exception as exc:
+            logger.warning("Cannot identify Kubernetes cluster: %s", exc)
+            return ""
 
     def setup_user_agent(self):
         self.client.api_client.user_agent = USER_AGENT
@@ -501,6 +537,8 @@ class K8sJobArgs(JobArgs):
         self.user = os.getenv("USER", "")
         k8s_client = k8sClient.singleton_instance(self.namespace)
         job = self._retry_to_get_job(k8s_client)
+        self.cluster = k8s_client.get_cluster_name()
+        logger.info("ElasticJob %s/%s cluster=%r", self.namespace, self.job_name, self.cluster)
         self.raw_job = job
         metadata = job.get("metadata", {}) or {}
         task_id = (metadata.get("labels") or {}).get("low_code_platform_task_id")

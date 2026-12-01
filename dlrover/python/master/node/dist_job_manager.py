@@ -175,6 +175,7 @@ class DistributedJobManager(JobManager):
                 job_args.resource_limits,
                 job_args.job_name,
                 job_args.namespace,
+                cluster=job_args.cluster,
             )
         elif job_args.distribution_strategy == DistributionStrategy.ALLREDUCE:
             self._job_optimizer = AllreduceJobResourceOptimizer(
@@ -184,6 +185,7 @@ class DistributedJobManager(JobManager):
                 job_args.resource_limits,
                 job_args.job_name,
                 job_args.namespace,
+                cluster=job_args.cluster,
             )
         else:
             raise ValueError(

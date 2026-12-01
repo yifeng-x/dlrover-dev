@@ -14,6 +14,7 @@
 """Small standalone API. Put user/tenant authorization in the same-origin gateway."""
 
 import json
+import os
 import sqlite3
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,8 +23,10 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from dlrover.python.common.log import default_logger as logger
 
 from .task_sync import TaskSync, sync_scope
+from . import mock_low_code
 from .baselines import preview
-from .overview import mock_gpu_metrics, period_metrics
+from .low_code import LowCodeUnavailable
+from .overview import GPUUnavailable, mock_gpu_metrics, period_metrics
 from .store import finite
 from .store import StoreUnavailable
 
@@ -99,6 +102,17 @@ class Handler(BaseHTTPRequestHandler):
             except (StoreUnavailable, sqlite3.Error):
                 return self.send_json(503, {"status": "not_ready"})
         try:
+            if path == mock_low_code.PATH:
+                self.operation = "mock-low-code-finished-tasks"
+                anchor = os.getenv("DLROVER_LOW_CODE_MOCK_BASELINE_START")
+                if not anchor:
+                    return self.send_json(404, {"code": "NOT_FOUND"})
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                try:
+                    result = mock_low_code.finished_task_response(self.server.service, query, anchor)
+                except ValueError:
+                    return self.send_json(422, {"code": "INVALID_FILTER"})
+                return self.send_json(200, result)
             if path == "/api/v1/elastic/task-sync":
                 self.operation = "task-sync-status"
                 try:
@@ -213,11 +227,19 @@ class Handler(BaseHTTPRequestHandler):
                     snapshot = preview(self.server.service, value)
                 except ValueError as exc:
                     return self.send_json(422, {"code": "INVALID_BASELINE", "message": str(exc)})
+                logger.debug("Dashboard baseline computed id=%s cluster=%r pool=%r kind=%s",
+                             snapshot["id"], snapshot["cluster"], snapshot["resource_pool"], snapshot["kind"])
                 if path.endswith("/preview"):
                     return self.send_json(200, snapshot)
                 if value.get("preview_id") != snapshot["id"]:
+                    logger.warning("Dashboard baseline preview mismatch cluster=%r pool=%r current_id=%s",
+                                   snapshot["cluster"], snapshot["resource_pool"], snapshot["id"])
                     return self.send_json(409, {"message": "数据已变化，请重新计算后保存"})
-                return self.send_json(200, self.server.service.store.save_baseline(snapshot))
+                saved = self.server.service.store.save_baseline(snapshot)
+                logger.info("Dashboard baseline saved id=%s cluster=%r pool=%r kind=%s start=%s end=%s",
+                            snapshot["id"], snapshot["cluster"], snapshot["resource_pool"],
+                            snapshot["kind"], snapshot["start"], snapshot["end"])
+                return self.send_json(200, saved)
             if isinstance(value, dict):
                 identity = value.get("job") if path.endswith("/events") else value
                 if isinstance(identity, dict) and isinstance(identity.get("job_uid"), str):
@@ -236,6 +258,16 @@ class Handler(BaseHTTPRequestHandler):
                            self.operation, uid, type(exc).__name__)
             self.send_json(422, {"code": "INVALID_RECORD"})
         except (sqlite3.Error, StoreUnavailable) as exc:
+            if path.startswith("/api/v1/elastic/baselines"):
+                code = "BASELINE_STORAGE_UNAVAILABLE"
+                if isinstance(exc, LowCodeUnavailable):
+                    code = "LOW_CODE_TASKS_UNAVAILABLE"
+                elif isinstance(exc, GPUUnavailable):
+                    code = "GPU_UTILIZATION_UNAVAILABLE"
+                logger.warning("Baseline dependency failed operation=%s cluster=%r pool=%r start=%r end=%r code=%s",
+                               self.operation, value.get("cluster"), value.get("resource_pool"),
+                               value.get("start"), value.get("end"), code)
+                return self.send_json(503, {"code": code})
             logger.warning("Dashboard write failed operation=%s job_uid=%r error=%s",
                            self.operation, uid, type(exc).__name__)
             self.send_json(503, {"code": "STORE_UNAVAILABLE"})

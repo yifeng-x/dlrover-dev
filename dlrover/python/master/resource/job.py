@@ -58,14 +58,14 @@ WORKER_SCALE_GPU_ACTIONS = {
 }
 
 def new_ps_resource_optimizer(
-    optimize_mode: str, job_uuid, resource_limits: ResourceLimits, job_name, namespace
+    optimize_mode: str, job_uuid, resource_limits: ResourceLimits, job_name, namespace, cluster=""
 ):
     logger.info(
         "New %s resource optimizer for job %s", optimize_mode, job_uuid
     )
     if optimize_mode == OptimizeMode.CLUSTER:
         if GlobalBrainClient.BRAIN_CLIENT.available():
-            return BrainResoureOptimizer(job_uuid, job_name, "prod-cluster", namespace, resource_limits)
+            return BrainResoureOptimizer(job_uuid, job_name, cluster, namespace, resource_limits)
         else:
             logger.warning(
                 "Brain service is not available, use a local optimizer"
@@ -81,7 +81,7 @@ def new_ps_resource_optimizer(
         return SimpleOptimizer(job_uuid, resource_limits)
 
 def new_allreduce_resource_optimizer(
-    optimize_mode: str, job_uuid, resource_limits: ResourceLimits, job_name, namespace
+    optimize_mode: str, job_uuid, resource_limits: ResourceLimits, job_name, namespace, cluster=""
 ):
     """
      In the allreduce scenario, create a suitable resource optimizer instance based on the optimization mode.
@@ -91,7 +91,7 @@ def new_allreduce_resource_optimizer(
 
     if optimize_mode == OptimizeMode.CLUSTER:
         if GlobalBrainClient.BRAIN_CLIENT.available():
-            return BrainResoureOptimizer(job_uuid, job_name, "prod-cluster", namespace, resource_limits)
+            return BrainResoureOptimizer(job_uuid, job_name, cluster, namespace, resource_limits)
         else:
             logger.warning(
                 "Brain service is not available, use a local optimizer"
@@ -302,13 +302,14 @@ class PSJobResourceOptimizer(JobResourceOptimizer):
         resource_limits=ResourceLimits(),
         job_name = "",
         namespace = "",
+        cluster="",
     ):
         self._worker_resource = worker_resource
         self._ps_resource = ps_resource
         self._original_worker_resource = copy.deepcopy(self._worker_resource)
         self._original_ps_resource = copy.deepcopy(self._ps_resource)
         self._resource_optimizer = new_ps_resource_optimizer(
-            optimize_mode, job_uuid, resource_limits, job_name, namespace
+            optimize_mode, job_uuid, resource_limits, job_name, namespace, cluster
         )
         self._lock = threading.Lock()
         self.optimized_ps_mem = False
@@ -630,6 +631,7 @@ class AllreduceJobResourceOptimizer(JobResourceOptimizer):
         resource_limits = ResourceLimits(),
         job_name = "",
         namespace = "",
+        cluster="",
     ):
         self._worker_resource = worker_resource
         self._original_worker_resource = copy.deepcopy(self._worker_resource)
@@ -638,7 +640,7 @@ class AllreduceJobResourceOptimizer(JobResourceOptimizer):
         
         if _dlrover_context.runtime_elastic_dimension == ElasticDimension.VERTICAL:
             self._resource_optimizer = new_allreduce_resource_optimizer(
-                optimize_mode, job_uuid, resource_limits, job_name, namespace
+                optimize_mode, job_uuid, resource_limits, job_name, namespace, cluster
             )
         
         self._job_uuid = job_uuid

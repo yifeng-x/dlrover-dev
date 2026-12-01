@@ -8,10 +8,16 @@ from statistics import median
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from dlrover.python.common.log import default_logger as logger
+
 from .aggregate import aggregate_plan, group_events
 from .jct import durations, statistics
 from .low_code import finished_tasks
 from .store import StoreUnavailable, finite
+
+
+class GPUUnavailable(StoreUnavailable):
+    """GPU utilization provider unavailable."""
 
 
 def mock_gpu_metrics(cluster, pool, start, end):
@@ -54,7 +60,9 @@ def gpu_metrics(cluster, pool, start, end):
         return dict(gpu_source="mock" if data.get("gpu_source") == "mock" else "api",
                     gpu_utilization=average, gpu_coverage=coverage, gpu_series=series)
     except (OSError, ValueError) as exc:
-        raise StoreUnavailable("GPU utilization query failed") from exc
+        logger.warning("GPU utilization query failed cluster=%r pool=%r start=%s end=%s error=%s status=%s",
+                       cluster, pool, start, end, type(exc).__name__, getattr(exc, "code", None))
+        raise GPUUnavailable("GPU utilization query failed") from exc
 
 
 def sync_platform_tasks(store, local, tasks):
@@ -65,9 +73,16 @@ def sync_platform_tasks(store, local, tasks):
             matches[job.get("platform_task_id") or job["uid"]].append(job)
 
     updates = []
+    unmatched = ambiguous = 0
     for task in tasks:
         linked = matches[task["platform_task_id"]]
-        if len(linked) != 1 or task.get("schedule_type") != "弹性调度":
+        if task.get("schedule_type") != "弹性调度":
+            continue
+        if not linked:
+            unmatched += 1
+            continue
+        if len(linked) > 1:
+            ambiguous += 1
             continue
         job = linked[0]
         values = (task["submitted_at"], task["completed_at"], task["queue_seconds"], task["resource_pool"])
@@ -80,6 +95,10 @@ def sync_platform_tasks(store, local, tasks):
             job["job_type"] = "ElasticJob"
     if updates:
         store.update_platform_tasks(updates)
+    if tasks:
+        logger.debug("Dashboard platform task matching cluster=%r platform_jobs=%d local_jobs=%d "
+                     "updated=%d unmatched_elastic=%d ambiguous_elastic=%d",
+                     tasks[0].get("cluster"), len(tasks), len(local), len(updates), unmatched, ambiguous)
     return matches
 
 
@@ -137,4 +156,8 @@ def period_metrics(service, cluster, pool, start, end, cutoff):
                    queue=dict(jobs=sum(w > 0 for w in waits) if len(waits)==len(tasks) else None,
                               waitMinutes=round(sum(waits)/60, 2) if len(waits)==len(tasks) else None, gpus=None),
                    effective_events=sum(a["effective"] for a in activity.values()))
+    logger.info("Dashboard period metrics cluster=%r pool=%r start=%s end=%s finished_jobs=%d "
+                "jct_samples=%d queue_samples=%d gpu_source=%s effective_events=%d",
+                cluster, pool, start, end, len(tasks), metrics["measured_jobs"], len(waits),
+                metrics["gpu_source"], metrics["effective_events"])
     return {"metrics": metrics, "activity": activity, "jobs": tasks}

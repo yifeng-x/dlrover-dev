@@ -169,3 +169,110 @@ def test_baseline_http_preview_save_and_reload(tmp_path, platform):
             server.shutdown()
             thread.join()
     assert EventStore(tmp_path / "baseline.db").baselines("c", "disabled", "A") == [snapshot]
+
+
+def test_real_api_with_mock_platform_and_master_records(tmp_path, monkeypatch):
+    import json
+    import threading
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    from dlrover.dashboard.elastic import mock_low_code
+    from dlrover.dashboard.elastic.low_code import timestamp
+    from dlrover.dashboard.elastic.server import ElasticAPI
+
+    anchor = timestamp("2026-11-25 09:00:00")
+    store = EventStore(tmp_path / "mock-platform.db")
+    service = DashboardService(store, clock=lambda: anchor + 15000)
+    monkeypatch.setenv("DLROVER_CLUSTER", "test")
+    monkeypatch.setenv("DLROVER_LOW_CODE_MOCK_POOL", "A")
+    monkeypatch.delenv("DLROVER_LOW_CODE_MOCK_BASELINE_START", raising=False)
+    monkeypatch.delenv("DLROVER_GPU_UTILIZATION_URL", raising=False)
+    with ElasticAPI(("127.0.0.1", 0), service) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setenv("DLROVER_LOW_CODE_FINISHED_TASK_URL", base + mock_low_code.PATH)
+
+        def api(path, body=None):
+            req = Request(base + "/api/v1/elastic/" + path,
+                          data=None if body is None else json.dumps(body).encode())
+            with urlopen(req, timeout=4) as response:
+                return json.load(response)
+
+        try:
+            with pytest.raises(HTTPError) as unavailable:
+                urlopen(base + mock_low_code.PATH, timeout=4)
+            assert unavailable.value.code == 404
+            monkeypatch.setenv("DLROVER_LOW_CODE_MOCK_BASELINE_START", "2026-11-25 09:00:00")
+            form = dict(cluster="test", resource_pool="A", start=anchor, end=anchor+7200,
+                        name="historical", confirmed=True, kind="disabled")
+            snapshot = api("baselines/preview", form)
+            assert snapshot["metrics"]["mean_seconds"] == 4200
+            assert snapshot["metrics"]["queue"] == dict(jobs=1, waitMinutes=5, gpus=None)
+            assert api("baselines", dict(form, preview_id=snapshot["id"],
+                                         preview_cutoff=snapshot["cutoff"])) == snapshot
+            assert api("baselines?cluster=test&resource_pool=A")["items"] == [snapshot]
+
+            job = dict(job_uid="master-uid", job_name="training", job_type="ElasticJob",
+                       platform_task_id="platform-123", platform_type="low_code", namespace="ns",
+                       cluster="test", submitted_at=anchor+8000)
+            api("job-snapshots", dict(job, status="running", lifecycle_observed_at=anchor+8010))
+            overview = f"overview?cluster=test&start={anchor+7200}&end={anchor+14500}"
+            assert api(overview)["jobs"] == []
+            for kind, offset in (("control_completed", 9000), ("exploration_decided", 9010)):
+                api("events", dict(schema_version=1, event_id=kind, job=job, plan_id="plan",
+                                   occurred_at=anchor+offset, event_type=kind, action="add_gpus",
+                                   execution_status="completed", exploration={"status": "ACCEPTED"}))
+            api("job-snapshots", dict(job, status="completed", completed_at=anchor+14000,
+                                      lifecycle_observed_at=anchor+14001))
+            assert api(overview + "&resource_pool=B")["jobs"] == []
+            result = api(overview + "&resource_pool=A")
+            task, = result["jobs"]
+            assert (task["platform_task_id"], task["dlrover_uid"]) == ("platform-123", "master-uid")
+            assert result["metrics"]["effective_events"] == 1
+            assert result["metrics"]["gpu_source"] == "mock"
+            assert api("jobs/master-uid/dashboard")["jct"]["actual_seconds"] == 6000
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_preview_identifies_unavailable_dependency(tmp_path, monkeypatch):
+    import json
+    import threading
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    from dlrover.dashboard.elastic.server import ElasticAPI
+    from dlrover.dashboard.elastic.store import StoreUnavailable
+
+    service = DashboardService(EventStore(tmp_path / "test.db"), clock=lambda: 100)
+    form = dict(cluster="c", start=5, end=65, kind="disabled", name="test", confirmed=True)
+    with ElasticAPI(("127.0.0.1", 0), service) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        endpoint = f"http://127.0.0.1:{server.server_port}"
+
+        def check(code):
+            with pytest.raises(HTTPError) as failed:
+                urlopen(Request(endpoint + "/api/v1/elastic/baselines/preview",
+                                data=json.dumps(form).encode()), timeout=3)
+            assert failed.value.code == 503
+            assert json.load(failed.value)["code"] == code
+
+        try:
+            monkeypatch.delenv("DLROVER_LOW_CODE_FINISHED_TASK_URL", raising=False)
+            check("LOW_CODE_TASKS_UNAVAILABLE")
+            monkeypatch.setattr("dlrover.dashboard.elastic.overview.finished_tasks", lambda *args: [])
+            monkeypatch.setenv("DLROVER_GPU_UTILIZATION_URL", endpoint + "/unconfigured")
+            check("GPU_UTILIZATION_UNAVAILABLE")
+
+            def unavailable(**filters):
+                raise StoreUnavailable("MySQL is unavailable")
+
+            monkeypatch.setattr(service.store, "jobs", unavailable)
+            check("BASELINE_STORAGE_UNAVAILABLE")
+        finally:
+            server.shutdown()
+            thread.join()

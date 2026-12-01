@@ -6,10 +6,16 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
+from dlrover.python.common.log import default_logger as logger
+
 from .store import StoreUnavailable, finite
 
 ZONE = ZoneInfo("Asia/Shanghai")
 FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+class LowCodeUnavailable(StoreUnavailable):
+    """Finished-task provider unavailable."""
 
 
 def timestamp(value):
@@ -23,8 +29,14 @@ def timestamp(value):
 
 def finished_tasks(cluster, pool, start, end):
     url = os.getenv("DLROVER_LOW_CODE_FINISHED_TASK_URL", "")
-    if urlsplit(url).scheme not in ("http", "https"):
-        raise StoreUnavailable("Low-code finished task endpoint is not configured")
+    try:
+        endpoint = urlsplit(url)
+        valid_endpoint = endpoint.scheme in ("http", "https") and bool(endpoint.hostname)
+    except ValueError:
+        valid_endpoint = False
+    if not valid_endpoint:
+        logger.warning("Low-code finished task endpoint missing or invalid cluster=%r pool=%r", cluster, pool)
+        raise LowCodeUnavailable("Low-code finished task endpoint is not configured")
     params = dict(cluster=cluster, resource_pool=pool,
                   startDate=datetime.fromtimestamp(start, ZONE).strftime(FORMAT),
                   endDate=datetime.fromtimestamp(end, ZONE).strftime(FORMAT))
@@ -61,6 +73,10 @@ def finished_tasks(cluster, pool, start, end):
                 last_queue_at=timestamp(item.get("lastQueueTime")),
                 queue_seconds=wait if finite(wait) and wait >= 0 else None,
                 schedule_type=item.get("scheduleType"), namespace="")
+        logger.debug("Low-code finished tasks cluster=%r pool=%r start=%s end=%s received=%d selected=%d",
+                     cluster, pool, start, end, len(body["body"]), len(tasks))
         return list(tasks.values())
     except (OSError, ValueError) as exc:
-        raise StoreUnavailable("Low-code finished task query failed") from exc
+        logger.warning("Low-code finished tasks query failed cluster=%r pool=%r start=%s end=%s error=%s status=%s",
+                       cluster, pool, start, end, type(exc).__name__, getattr(exc, "code", None))
+        raise LowCodeUnavailable("Low-code finished task query failed") from exc

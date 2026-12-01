@@ -62,7 +62,8 @@ def reconcile(store, items, cluster, namespace, candidate_uids, now=None):
             if updated:
                 cancelled += 1
                 logger.info("Marked missing Kubernetes job cancelled job_uid=%s cluster=%s namespace=%s",
-                            job["uid"], cluster, namespace)
+                    job["uid"], cluster, namespace)
+                
     logger.info("Kubernetes reconciliation complete cluster=%s namespace=%s seen=%d cancelled=%d",
                 cluster, namespace, len(seen), cancelled)
 
@@ -70,10 +71,16 @@ def reconcile(store, items, cluster, namespace, candidate_uids, now=None):
 def cluster_elasticjobs(namespace):
     credentials = Path("/var/run/secrets/kubernetes.io/serviceaccount")
     context = ssl.create_default_context(cafile=str(credentials / "ca.crt"))
-    url = ("https://kubernetes.default.svc/apis/elastic.iml.github.io/v1alpha1/namespaces/"
-           + quote(namespace, safe="") + "/elasticjobs")
-    request = Request(url, headers={
+    url = (
+        "https://kubernetes.default.svc/apis/elastic.iml.github.io/v1alpha1/namespaces/"
+           + quote(namespace, safe="") 
+           + "/elasticjobs"
+        )
+    request = Request(
+        url, 
+        headers={
         "Authorization": "Bearer " + (credentials / "token").read_text().strip()
-    })
+        }
+    )
     with urlopen(request, context=context, timeout=20) as response:
         return json.load(response)

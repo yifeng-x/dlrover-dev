@@ -515,6 +515,7 @@ class DashboardService:
             except Exception as exc:
                 logger.warning("Prometheus benefit query failed job_uid=%r error=%s", uid, type(exc).__name__)
                 missing.append("Prometheus 收益查询暂不可用")
+        evaluation_source = "events" if evaluated else "prometheus" if latest else "unavailable"
         if latest is None:
             missing.append("暂无收益评估")
         unit = latest["work_unit"] if latest else "unknown"
@@ -539,9 +540,9 @@ class DashboardService:
             )
         logger.info(
             "Dashboard aggregated job_uid=%r status=%s records=%d plans=%d gpu_points=%d "
-            "throughput_windows=%d jct=%s baseline=%s",
+            "throughput_windows=%d jct=%s baseline=%s evaluation_source=%s",
             uid, job["status"], len(raw), len(plans), len(points), len(windows),
-            jct["measurement_status"], baseline["baseline_source"],
+            jct["measurement_status"], baseline["baseline_source"], evaluation_source,
         )
         return dict(
             schema_version=1,
