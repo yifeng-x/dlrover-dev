@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { demoDashboard } from './demo';
-import { dashboardSchema, filteredEvents, fmt, gainValue, jctValues, elapsedJct } from './model';
+import { dashboardSchema, filteredEvents, isEffectiveEvent, fmt, gainValue, jctValues, elapsedJct } from './model';
 
 describe('收益口径与空值', () => {
   it('任务级 JCT 按提交到完成计算，不能使用剩余时间收益率', () => {
@@ -46,4 +46,11 @@ it('服务端 JCT 字段及运行耗时，失败不展示成功 JCT', () => {
   done.job = {...done.job, status: 'failed'};
   expect(jctValues(done).actual).toBeNull();
   expect(elapsedJct(done)).toBeNull();
+});
+
+it('执行完成且评估通过或采纳才计入有效次数', () => {
+  const event=demoDashboard('demo-train-001').events[0];
+  expect(isEffectiveEvent({...event,execution_status:'completed',conclusion:'prediction_passed'})).toBe(true);
+  expect(isEffectiveEvent({...event,execution_status:'running',conclusion:'prediction_passed'})).toBe(false);
+  expect(isEffectiveEvent({...event,execution_status:'completed',conclusion:'retained'})).toBe(false);
 });

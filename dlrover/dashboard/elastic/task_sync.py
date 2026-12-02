@@ -1,14 +1,14 @@
 """On-demand, process-local synchronization of the task analysis read model."""
-import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 from dlrover.python.common.log import default_logger as logger
 
+from .filter_options import filter_options
 from .low_code import finished_tasks
 from .overview import sync_platform_tasks
-from .kubernetes_jobs import cluster_elasticjobs, reconcile
+from .kubernetes_jobs import cluster_elasticjobs, local_cluster_name, reconcile
 from .store import StoreUnavailable
 
 
@@ -27,10 +27,8 @@ def sync_scope(params):
 
 def synchronize(store, scope, previous, now):
     cluster, pool, day = scope
-    local_cluster = os.getenv("DLROVER_CLUSTER", "default")
-    clusters = [cluster] if cluster else sorted(
-        {j["cluster"] for j in store.jobs(job_type="ElasticJob")} | {local_cluster}
-    )
+    local_cluster = local_cluster_name()
+    clusters = [cluster] if cluster else [item["cluster"] for item in filter_options()]
     incomplete = False
     for name in clusters:
         jobs = store.jobs(cluster=name)

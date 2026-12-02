@@ -225,6 +225,12 @@ def group_events(events):
     return grouped
 
 
+def execution_started(event):
+    return (event["event_type"] == "phase_changed" and event.get("phase") in (
+        "save_checkpoint", "replacing_workers", "tune_param", "rendezvous_ready", "resumed"
+    )) or event["event_type"] in ("checkpoint_ready", "control_completed", "training_recovered")
+
+
 def aggregate_plan(key, records):
     context, stages, latest, latest_at = {}, [], None, None
     attempted = False
@@ -246,21 +252,7 @@ def aggregate_plan(key, records):
                 latest_at = event["occurred_at"]
             latest = observed
         phase = event.get("phase")
-        if (
-            event_type == "phase_changed"
-            and phase
-            in (
-                "save_checkpoint",
-                "replacing_workers",
-                "tune_param",
-                "rendezvous_ready",
-                "resumed",
-            )
-        ) or event_type in (
-            "checkpoint_ready",
-            "control_completed",
-            "training_recovered",
-        ):
+        if execution_started(event):
             attempted = True
         label = (
             PHASES.get(phase)

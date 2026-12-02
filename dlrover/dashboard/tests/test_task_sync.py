@@ -87,3 +87,24 @@ def test_scoped_sync_historical_window_and_kubernetes_failures(tmp_path, monkeyp
     synchronize(store, ("c", "A", ""), None, 900000)
     assert windows[-1] == ("c", "A", 813600, 900000)
     assert [j["status"] for j in store.jobs()] == ["cancelled", "running"]
+
+
+def test_unscoped_sync_uses_only_configured_clusters(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+    from dlrover.dashboard.elastic import task_sync
+
+    path = tmp_path / "filter-options.yaml"
+    monkeypatch.setenv("DLROVER_FILTER_OPTIONS_FILE", str(path))
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "local")
+    monkeypatch.delenv("DLROVER_CLUSTER", raising=False)
+    assert task_sync.local_cluster_name() == ""
+    store = Mock()
+    store.jobs.return_value = []
+    fetch = Mock(return_value=[])
+    monkeypatch.setattr(task_sync, "finished_tasks", fetch)
+    task_sync.synchronize(store, ("", "", ""), None, 900000)
+    store.jobs.assert_not_called()
+    fetch.assert_not_called()
+    path.write_text("east: []\nwest: []\n")
+    task_sync.synchronize(store, ("", "", ""), None, 900000)
+    assert [call.args[0] for call in fetch.call_args_list] == ["east", "west"]

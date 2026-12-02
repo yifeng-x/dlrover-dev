@@ -14,6 +14,22 @@ docker build -f deploy/elastic-dashboard/Dockerfile \
 docker push YOUR_REGISTRY/dlrover/elastic-dashboard:0.1.0
 ```
 
+## 集群和资源池筛选选项
+
+编辑 `elastic-dashboard-config` 的 `data.filter-options.yaml`，集群名和资源池名使用平台接口中的实际值。例如：
+
+```yaml
+data:
+  filter-options.yaml: |
+    prod-east:
+      - A100 训练池
+      - 共享资源池
+    prod-west:
+      - 潮汐资源池
+```
+
+应用更新后的 ConfigMap。首次升级需要同时应用新的 Deployment 以挂载配置目录；后续只需更新 ConfigMap。Kubernetes 将内容投射到 Pod 后，后端每次收到 `GET /api/v1/elastic/filter-options` 都读取当前文件，打开的真实 API 页面每 15 秒刷新选项。集群可以配置为空列表，仍可查询全部资源池。空映射 `{}` 或缺少此文件时，看板显示“未配置集群”。集群外启动后端时，可通过 `DLROVER_FILTER_OPTIONS_FILE` 指向相同格式的本地文件。
+
 ## 部署与接入
 
 启动入口直接写在 `deployment.yaml` 的 `/bin/bash -c` 多行 `command` 中：
@@ -35,9 +51,17 @@ kubectl -n dlrover apply \
 kubectl -n dlrover rollout status deployment/elastic-dashboard --timeout=300s
 ```
 
-在各训练命名空间应用 [training-namespace-rbac.yaml](training-namespace-rbac.yaml)，授权 Dashboard ServiceAccount 只读列出该命名空间的 ElasticJob。若 Dashboard 位于其他命名空间，调整 RoleBinding 的 subjects.namespace。设置 `DLROVER_CLUSTER` 与本地 Kubernetes 集群的 Master 标识一致。升级已部署 CronJob 的环境时，停用旧的 `elastic-dashboard-reconcile` CronJob。
+在各训练命名空间应用 [training-namespace-rbac.yaml](training-namespace-rbac.yaml)，授权 Dashboard ServiceAccount 只读列出该命名空间的 ElasticJob。若 Dashboard 位于其他命名空间，调整 RoleBinding 的 subjects.namespace。如显式配置集群名，Dashboard 和 Master 使用相同的 `DLROVER_CLUSTER`。升级已部署 CronJob 的环境时，停用旧的 `elastic-dashboard-reconcile` CronJob。
 
-Master Pod 优先采用自身环境变量 `DLROVER_CLUSTER`。未设置时，Master 读取 `kube-system/kubeadm-config` 中的 `ClusterConfiguration.clusterName`；没有可用名称时采用 `kube-system` Namespace 的 UID。多个集群使用相同 kubeadm 名称，或平台使用自定义集群名时，请在 Master 和 Dashboard 配置同一个平台集群名。
+看板仅使用 ConfigMap 中配置的筛选选项。需要核对本地 Kubernetes 作业状态时，在 Dashboard 上显式设置 `DLROVER_CLUSTER` 为对应的平台集群名。未设置时，仅同步平台任务。
+
+Master 可通过环境变量指定集群名。若使用 Master 的自动发现功能，请为 Master 绑定集群身份只读权限，例如：
+
+```bash
+kubectl apply -f deploy/elastic-dashboard/cluster-identity-rbac.yaml
+kubectl -n kube-system create rolebinding benefit-master-cluster-name --role=dlrover-cluster-name --serviceaccount=elastic-training:benefit-master --dry-run=client -o yaml | kubectl apply -f -
+kubectl create clusterrolebinding benefit-master-cluster-uid --clusterrole=dlrover-cluster-uid --serviceaccount=elastic-training:benefit-master --dry-run=client -o yaml | kubectl apply -f -
+```
 
 真实 API 模式进入弹性任务分析或切换范围时先读组件库，再按需后台同步。5 分钟内的成功结果直接复用，手动刷新可立即同步，同一范围内的并发请求共用进度。首次查询最近 24 小时，后续查询从最近成功时间回退 5 分钟；查看历史完成任务时补查对应日期。同步状态保存在进程内，Pod 重启后重新取数；任务、事件和基线仍保存于 MySQL。无用户请求时不定时轮询。
 
@@ -116,6 +140,8 @@ Dashboard Pod。示例时间使用北京时间，请换为本次真实作业提�
 此流程会通过正常接口写入平台时间、模拟排队数据和基线，建议使用测试数据库。
 
 ```yaml
+filter-options.yaml: |
+  default: ["A100 训练池"]
 DLROVER_CLUSTER: "default"
 DLROVER_LOW_CODE_FINISHED_TASK_URL: "http://127.0.0.1:8080/api/metrics-manage/v1/finished-task-list"
 DLROVER_LOW_CODE_MOCK_BASELINE_START: "2026-11-25 09:00:00"

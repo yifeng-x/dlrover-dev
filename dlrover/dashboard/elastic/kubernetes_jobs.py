@@ -1,5 +1,6 @@
 """Read Kubernetes state for running ElasticJobs selected by Dashboard task sync."""
 import json
+import os
 import ssl
 import time
 from datetime import datetime
@@ -68,19 +69,21 @@ def reconcile(store, items, cluster, namespace, candidate_uids, now=None):
                 cluster, namespace, len(seen), cancelled)
 
 
-def cluster_elasticjobs(namespace):
+def kubernetes_get(path, timeout):
     credentials = Path("/var/run/secrets/kubernetes.io/serviceaccount")
     context = ssl.create_default_context(cafile=str(credentials / "ca.crt"))
-    url = (
-        "https://kubernetes.default.svc/apis/elastic.iml.github.io/v1alpha1/namespaces/"
-           + quote(namespace, safe="") 
-           + "/elasticjobs"
-        )
     request = Request(
-        url, 
-        headers={
-        "Authorization": "Bearer " + (credentials / "token").read_text().strip()
-        }
+        "https://kubernetes.default.svc" + path,
+        headers={"Authorization": "Bearer " + (credentials / "token").read_text().strip()},
     )
-    with urlopen(request, context=context, timeout=20) as response:
+    with urlopen(request, context=context, timeout=timeout) as response:
         return json.load(response)
+
+
+def local_cluster_name():
+    return os.getenv("DLROVER_CLUSTER", "").strip()
+
+
+def cluster_elasticjobs(namespace):
+    path = "/apis/elastic.iml.github.io/v1alpha1/namespaces/" + quote(namespace, safe="") + "/elasticjobs"
+    return kubernetes_get(path, 20)

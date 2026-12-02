@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from dlrover.python.common.log import default_logger as logger
 
+from .filter_options import filter_options
 from .task_sync import TaskSync, sync_scope
 from . import mock_low_code
 from .baselines import preview
@@ -102,6 +103,14 @@ class Handler(BaseHTTPRequestHandler):
             except (StoreUnavailable, sqlite3.Error):
                 return self.send_json(503, {"status": "not_ready"})
         try:
+            if path == "/api/v1/elastic/filter-options":
+                self.operation = "filter-options"
+                try:
+                    options = filter_options()
+                except ValueError as exc:
+                    logger.warning("Dashboard filter configuration unavailable: %s", exc)
+                    return self.send_json(503, {"code": "FILTER_OPTIONS_UNAVAILABLE"})
+                return self.send_json(200, {"items": options})
             if path == mock_low_code.PATH:
                 self.operation = "mock-low-code-finished-tasks"
                 anchor = os.getenv("DLROVER_LOW_CODE_MOCK_BASELINE_START")
@@ -151,7 +160,8 @@ class Handler(BaseHTTPRequestHandler):
                 if any(k not in ("job_type", "cluster", "resource_pool") or len(v) != 1
                        or not v[0] or len(v[0]) > 512 for k, v in query.items()):
                     return self.send_json(422, {"code": "INVALID_FILTER"})
-                return self.send_json(200, self.server.service.jobs(**{k: v[0] for k, v in query.items()}))
+                result = self.server.service.jobs(**{k: v[0] for k, v in query.items()})
+                return self.send_json(200, result)
             if path == "/api/v1/elastic/jct-statistics":
                 self.operation = "jct-statistics"
                 query = parse_qs(

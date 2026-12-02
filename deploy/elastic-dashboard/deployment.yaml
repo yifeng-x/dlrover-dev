@@ -19,6 +19,14 @@ spec:
     spec:
       serviceAccountName: elastic-dashboard
       terminationGracePeriodSeconds: 45
+      volumes:
+        - name: filter-options
+          configMap:
+            name: elastic-dashboard-config
+            optional: true
+            items:
+              - key: filter-options.yaml
+                path: filter-options.yaml
       containers:
         - name: api
           image: YOUR_REGISTRY/dlrover/elastic-dashboard:0.1.0
@@ -33,6 +41,10 @@ spec:
           envFrom:
             - configMapRef:
                 name: elastic-dashboard-config
+          volumeMounts:
+            - name: filter-options
+              mountPath: /etc/dlrover/dashboard
+              readOnly: true
           ports:
             - name: http
               containerPort: 8080

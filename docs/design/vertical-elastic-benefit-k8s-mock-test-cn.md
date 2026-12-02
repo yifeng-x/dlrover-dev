@@ -160,7 +160,7 @@ metadata:
 
 #### 3.1.2 `00-rbac.yaml`：Master 身份与权限
 
-包含 ServiceAccount、Role 和 RoleBinding，仅授予测试命名空间内的权限；controller/Brain 沿用现有部署。
+包含 ServiceAccount、Role 和 RoleBinding，授予测试命名空间内的训练权限。Master 使用集群名自动发现时，另按[看板部署说明](../../deploy/elastic-dashboard/README.md)为 benefit-master 绑定集群身份只读权限。
 
 ```yaml
 apiVersion: v1

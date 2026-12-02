@@ -3,8 +3,11 @@ kind: ConfigMap
 metadata:
   name: elastic-dashboard-config
 data:
+  # Map platform cluster names to their selectable resource pools.
+  filter-options.yaml: |
+    {}
   # Must match the cluster identifier reported by the Master.
-  DLROVER_CLUSTER: "default"
+  # DLROVER_CLUSTER: "platform-cluster-name"
   DLROVER_MYSQL_HOST: mysql.database.svc.cluster.local
   DLROVER_MYSQL_PORT: "3306"
   DLROVER_MYSQL_DATABASE: dlrover_dashboard

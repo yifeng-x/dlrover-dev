@@ -522,7 +522,9 @@ def test_http_end_to_end_internal_ingestion(store, monkeypatch):
         thread.join(timeout=3)
 
 
-def test_manual_mock_evaluation_and_recovery_timing(store):
+def test_manual_mock_evaluation_and_recovery_timing(store, monkeypatch):
+    from dlrover.dashboard.elastic.overview import period_metrics
+
     gate = benefit()
     gate.update(evaluation_status="positive")
     gate["evidence"]["training"].update(data_source="mock", start={"observed_at": 90})
@@ -538,6 +540,9 @@ def test_manual_mock_evaluation_and_recovery_timing(store):
     item = data["events"][0]
     assert item["trigger"] == "manual"
     assert item["conclusion"] == "prediction_passed"
+    monkeypatch.setattr("dlrover.dashboard.elastic.overview.finished_tasks", lambda *args: [])
+    monkeypatch.delenv("DLROVER_GPU_UTILIZATION_URL", raising=False)
+    assert period_metrics(service, "c", "", 100, 216, 216)["metrics"]["effective_events"] == 1
     assert item["recovery_status"] == "resources_restored"
     assert item["interruption_seconds"] == 104
     assert item["interruption_basis"] == "control_estimate"

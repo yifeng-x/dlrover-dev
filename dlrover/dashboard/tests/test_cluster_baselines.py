@@ -46,7 +46,7 @@ def test_manual_snapshot_pool_cutoff_and_persistence(tmp_path, platform):
 def test_snapshot_counts_adjustments_once_and_keeps_queue_evidence(tmp_path, platform):
     store = EventStore(tmp_path / "events.db")
     job = dict(job_uid="training", cluster="c", namespace="ns", name="training")
-    store.register(dict(**job, resource_pool="A", status="completed", submitted_at=10,
+    store.register(dict(**job, job_type="ElasticJob", elasticity_enabled=True, resource_pool="A", status="completed", submitted_at=10,
                         completed_at=70, lifecycle_observed_at=71))
     for at, kind in ((30, "evaluated"), (40, "control_completed"),
                      (50, "exploration_decided"), (55, "exploration_updated")):
@@ -99,7 +99,7 @@ def test_finished_task_contract_and_aggregation(tmp_path, monkeypatch):
     monkeypatch.setattr("dlrover.dashboard.elastic.low_code.urlopen", get)
     store = EventStore(tmp_path / "tasks.db")
     store.register(dict(job_uid="dl-2", cluster="cluster01", platform_type="low_code",
-                        platform_task_id="task-2", submitted_at=timestamp(rows[1]["createdTime"]),
+                        platform_task_id="task-2", elasticity_enabled=True, submitted_at=timestamp(rows[1]["createdTime"]),
                         resource_pool="潮汐资源池", status="running", lifecycle_observed_at=timestamp(rows[1]["finishTime"])))
     start, end = map(timestamp, ("2026-11-25 16:45:00", "2026-11-25 18:00:00"))
     service = DashboardService(store, clock=lambda: end)
@@ -230,6 +230,9 @@ def test_real_api_with_mock_platform_and_master_records(tmp_path, monkeypatch):
             result = api(overview + "&resource_pool=A")
             task, = result["jobs"]
             assert (task["platform_task_id"], task["dlrover_uid"]) == ("platform-123", "master-uid")
+            record, = result["activity"]["master-uid"]["effective_records"]
+            assert record["type"] == "expand"
+            assert record["occurred_at"] == anchor + 9000
             assert result["metrics"]["effective_events"] == 1
             assert result["metrics"]["gpu_source"] == "mock"
             assert api("jobs/master-uid/dashboard")["jct"]["actual_seconds"] == 6000
@@ -276,3 +279,31 @@ def test_preview_identifies_unavailable_dependency(tmp_path, monkeypatch):
         finally:
             server.shutdown()
             thread.join()
+
+
+@pytest.mark.parametrize("switch", [True, False, None])
+def test_baseline_uses_switch_for_elastic_job_without_adjustment(tmp_path, monkeypatch, switch):
+    row = dict(platform_task_id="p", name="training", cluster="c", resource_pool="A",
+               schedule_type="弹性调度", submitted_at=10, completed_at=60, queue_seconds=0,
+               status="completed")
+    monkeypatch.setattr("dlrover.dashboard.elastic.overview.finished_tasks", lambda *args: [row.copy()])
+    store = EventStore(tmp_path / "switch.db")
+    job = dict(job_uid="job", job_name="training", cluster="c", namespace="ns")
+    store.register(dict(**job, job_type="ElasticJob", platform_task_id="p",
+                        elasticity_enabled=switch, status="completed", submitted_at=10,
+                        completed_at=60, lifecycle_observed_at=61))
+    service = DashboardService(store, clock=lambda: 100)
+    form = dict(cluster="c", start=5, end=65, name="baseline", confirmed=True, strategy="v1")
+    for kind in ("enabled", "disabled"):
+        if switch is not None and (kind == "enabled") == switch:
+            assert preview(service, dict(form, kind=kind))["metrics"]["effective_events"] == 0
+        else:
+            with pytest.raises(ValueError, match="开关待确认|开启弹性"):
+                preview(service, dict(form, kind=kind))
+    if switch is False:
+        for at, fields in [(30, dict(event_type="phase_changed", phase="replacing_workers")),
+                           (40, dict(event_type="finished", execution_status="failed"))]:
+            store.append(dict(schema_version=1, event_id=str(at), plan_id="one", job=job,
+                              occurred_at=at, **fields))
+        with pytest.raises(ValueError, match="training.*调整执行记录"):
+            preview(service, dict(form, kind="disabled"))

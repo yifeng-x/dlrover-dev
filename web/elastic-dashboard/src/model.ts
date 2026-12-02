@@ -41,7 +41,7 @@ export const dashboardSchema = z.object({
 export type Dashboard = z.infer<typeof dashboardSchema>;
 export type ElasticEvent = z.infer<typeof eventSchema>;
 export function isEffectiveEvent(event: ElasticEvent) {
-  return event.execution_status === 'completed' && event.conclusion === 'accepted';
+  return event.execution_status === 'completed' && (event.conclusion === 'accepted' || event.conclusion === 'prediction_passed');
 }
 export type Evaluation = z.infer<typeof evaluationSchema>;
 export type Job = z.infer<typeof jobSchema>;

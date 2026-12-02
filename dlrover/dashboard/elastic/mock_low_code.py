@@ -2,6 +2,8 @@
 import os
 from datetime import datetime
 
+from .filter_options import filter_options
+from .kubernetes_jobs import local_cluster_name
 from .low_code import FORMAT, ZONE, timestamp
 from .store import StoreUnavailable, finite
 
@@ -27,7 +29,9 @@ def finished_task_response(service, query, baseline_start):
         raise StoreUnavailable("Invalid low-code mock baseline start")
     rows = []
     response = dict(returnCode="SUC0000", errorMsg=None, body=rows)
-    if cluster != os.getenv("DLROVER_CLUSTER", "default"):
+    local = local_cluster_name()
+    allowed = [local] if local else [item["cluster"] for item in filter_options()]
+    if cluster not in allowed:
         return response
     fixture_pool = os.getenv("DLROVER_LOW_CODE_MOCK_POOL", "mock-pool")
     now = service.clock()

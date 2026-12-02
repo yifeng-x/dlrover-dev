@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 
 from dlrover.python.common.log import default_logger as logger
 
-from .aggregate import aggregate_plan, group_events
+from .aggregate import aggregate_plan, execution_started, group_events
 from .jct import durations, statistics
 from .low_code import finished_tasks
 from .store import StoreUnavailable, finite
@@ -123,14 +123,27 @@ def period_metrics(service, cluster, pool, start, end, cutoff):
             continue
         _, records = service.store.read(job["uid"])
         completed = []
+        started = failed_attempts = 0
         for key, group in group_events([r for r in records if r["occurred_at"] <= cutoff]).items():
             event = aggregate_plan(key, group)[0]
+            if any(start <= r["occurred_at"] < end and
+                   (execution_started(r) or r.get("execution_status") == "completed") for r in group):
+                started += 1
+                failed_attempts += event["execution_status"] == "failed"
             if start <= event["occurred_at"] < end and event["execution_status"] == "completed":
                 completed.append(event)
+        effective_records = [
+            {k: event[k] for k in ("id", "occurred_at", "type")}
+            for event in completed if event["conclusion"] in ("accepted", "prediction_passed")
+        ]
+        effective_records.sort(key=lambda event: event["occurred_at"], reverse=True)
         activity[job["uid"]] = dict(
+            name=job["name"], started=started, failed_attempts=failed_attempts,
+            job_type=job["job_type"], elasticity_enabled=job["elasticity_enabled"],
             expanded=sum(e["type"] == "expand" for e in completed),
             shrunk=sum(e["type"] == "shrink" for e in completed),
-            adjusted=len(completed), effective=sum(e["conclusion"] == "accepted" for e in completed),
+            adjusted=len(completed), effective=len(effective_records),
+            effective_records=effective_records,
             complete=False,
         )
     for task in tasks:
@@ -140,8 +153,6 @@ def period_metrics(service, cluster, pool, start, end, cutoff):
             task["schedule_type"], job.get("job_type")
         )
         enabled = False if job_type == "Common" else job.get("elasticity_enabled")
-        if enabled is None:
-            enabled = {"普通调度": False, "弹性调度": True}.get(task["schedule_type"])
         task.update(uid=job.get("uid") or "low_code:" + quote(cluster, safe="") + ":" + quote(task["platform_task_id"], safe=""),
                     job_type=job_type, dlrover_uid=job.get("uid") if job.get("job_type") == "ElasticJob" else None, namespace=job.get("namespace", ""),
                     actual_seconds=durations(task, cutoff)["actual_seconds"],
@@ -156,8 +167,8 @@ def period_metrics(service, cluster, pool, start, end, cutoff):
                    queue=dict(jobs=sum(w > 0 for w in waits) if len(waits)==len(tasks) else None,
                               waitMinutes=round(sum(waits)/60, 2) if len(waits)==len(tasks) else None, gpus=None),
                    effective_events=sum(a["effective"] for a in activity.values()))
-    logger.info("Dashboard period metrics cluster=%r pool=%r start=%s end=%s finished_jobs=%d "
-                "jct_samples=%d queue_samples=%d gpu_source=%s effective_events=%d",
+    logger.info("Dashboard period metrics, cluster=%r, pool=%r, start=%s, end=%s, finished_jobs=%d "
+                "jct_samples=%d, queue_samples=%d, gpu_source=%s, effective_events=%d",
                 cluster, pool, start, end, len(tasks), metrics["measured_jobs"], len(waits),
                 metrics["gpu_source"], metrics["effective_events"])
     return {"metrics": metrics, "activity": activity, "jobs": tasks}

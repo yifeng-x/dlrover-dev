@@ -124,6 +124,9 @@ export function TrendPlot({ data, events, selected, onSelect, start, end }: Tren
       <g clipPath="url(#plot)">{events.filter(e => finite(e.interruption_start) && finite(e.interruption_end) && overlaps(e.interruption_start, e.interruption_end)).map(e => <g key={e.id}><rect x={x(Math.max(start,e.interruption_start!))} y="30" width={Math.max(0,x(Math.min(end,e.interruption_end!))-x(Math.max(start,e.interruption_start!)))} height="216" fill="#fff2d8" opacity=".85"/><text x={x(Math.max(start,e.interruption_start!))+4} y="42" fill="#ad6900">{e.interruption_basis==='control_estimate'?'控制阶段估算':'中断'} {fmt(e.interruption_seconds,'s')}</text></g>)}
       <path d={area('gpus')} fill="#8554ef" fillOpacity=".10"/><path d={area('throughput')} fill="#1769ff" fillOpacity=".10"/>
       <path d={path('gpus')} fill="none" stroke="#8554ef" strokeWidth="2.5"/><path d={path('throughput')} fill="none" stroke="#1769ff" strokeWidth="2.5"/>
+      {(['gpus','throughput'] as const).map(key => <g key={key} stroke={key==='gpus'?'#8554ef':'#1769ff'} fill="white" strokeWidth="1.5">
+        {points.map((p,i) => finite(p[key]) && <circle key={i} cx={x(p.at)} cy={y(p[key],key==='gpus')} r="2.7"/>)}
+      </g>)}
       <g style={{cursor:'crosshair'}} onPointerMove={event => {
         const svg = event.currentTarget.ownerSVGElement;
         const matrix = svg?.getScreenCTM();
@@ -134,6 +137,7 @@ export function TrendPlot({ data, events, selected, onSelect, start, end }: Tren
       <rect x="90" y="30" width="688" height="216" fill="transparent"/>
       {windows.map((w,i) => <g key={i}>
         {overlaps(w.start,w.end) && <line x1={x(Math.max(start,w.start))} x2={x(Math.min(end,w.end))} y1={y(w.throughput,false)} y2={y(w.throughput,false)} stroke="#1769ff" strokeWidth="4"><title>{`${w.source} · SwanLab 窗口吞吐 ${fmt(w.throughput)} · ${clock(w.start)}–${clock(w.end)}`}</title></line>}
+        {[w.start,w.end].filter(visible).map((at,index) => <circle key={index} cx={x(at)} cy={y(w.throughput,false)} r="2.7" fill="white" stroke="#1769ff" strokeWidth="1.5"/>)}
         {finite(w.candidate) && visible(w.evaluated_at) && <circle cx={x(w.evaluated_at)} cy={y(w.candidate,false)} r="4" stroke="#ad6900" fill="white"><title>{`评估时候选吞吐（预测） ${fmt(w.candidate)}`}</title></circle>}
       </g>)}</g></g>
       {Array.from({length:6},(_,i) => start+(end-start)*i/5).map(t => <text key={t} x={x(t)} y="265" textAnchor="middle">{end-start >= 86400 ? new Date(t*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}) : clock(t)}</text>)}
@@ -156,6 +160,6 @@ export function TrendPlot({ data, events, selected, onSelect, start, end }: Tren
         </g>
       </g>}
     </svg></div>
-    <div className="chart-caption">{windows.length ? `蓝线：SwanLab 观测窗口（${[...new Set(windows.map(w=>w.source))].join(' / ')}） · 空心点：候选吞吐预测 · 单位 ${data.series.work_unit}/s` : '运行 Worker 分配 GPU 数 · 非 GPU 忙碌数量 · 缺失采样保留断点'}</div>
+    <div className="chart-caption">{windows.length ? `蓝线：SwanLab 观测窗口（${[...new Set(windows.map(w=>w.source))].join(' / ')}） · 橙色空心点：候选吞吐预测 · 单位 ${data.series.work_unit}/s` : '运行 Worker 分配 GPU 数 · 非 GPU 忙碌数量 · 缺失采样保留断点'}</div>
   </>;
 }

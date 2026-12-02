@@ -1,3 +1,4 @@
+import {useFilterOptions} from './useFilterOptions';
 import {useTaskSync} from './useTaskSync';
 import FormulaTip from './FormulaTip';
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
@@ -24,40 +25,45 @@ export default function App() {
   const jobs = masterJobs;
   const [taskCluster,setTaskCluster]=useState(''), [taskPool,setTaskPool]=useState('');
   const elasticJobs=jobs.filter(j=>j.job_type==='ElasticJob');
-  const clusters=[...new Set(elasticJobs.map(j=>j.cluster).filter(Boolean))];
+  const [refresh,setRefresh] = useState(0);
+  const options=useFilterOptions(mode==='api',refresh,tab);
+  const clusters=mode==='api'?options.map(o=>o.cluster):[...new Set(elasticJobs.map(j=>j.cluster).filter(Boolean))];
   const cluster=clusters.includes(taskCluster)?taskCluster:'';
   const scopedJobs=cluster?elasticJobs.filter(j=>j.cluster===cluster):elasticJobs;
-  const pools=[...new Set(scopedJobs.flatMap(j=>j.resource_pool?[j.resource_pool]:[]))];
+  const pools=mode==='api'?[...new Set(options.filter(o=>!cluster||o.cluster===cluster).flatMap(o=>o.resource_pools))]:[...new Set(scopedJobs.flatMap(j=>j.resource_pool?[j.resource_pool]:[]))];
   const pool=pools.includes(taskPool)?taskPool:'';
   const scopeKey=JSON.stringify([mode,cluster,pool]);
   const [scoped,setScoped]=useState<{key:string;items:Job[];failed:boolean}|null>(null);
   const needsScope=tab==='task' && !!(cluster||pool);
-  const visibleJobs=needsScope ? (scoped?.key===scopeKey ? scoped.items : []) : elasticJobs;
+  const matchingJobs=needsScope ? (scoped?.key===scopeKey ? scoped.items : []) : elasticJobs;
+  const visibleJobs=matchingJobs.filter(job=>clusters.includes(job.cluster));
   const [linkedUid,setLinkedUid]=useState('');
 
   const uid=visibleJobs.find(j=>j.uid===chosenUid)?.uid??(linkedUid?'':visibleJobs[0]?.uid??'');
   const [data,setData] = useState<Dashboard|null>(null), [jobsFailed,setJobsFailed] = useState(false), [taskFailed,setTaskFailed] = useState(false), [listLoading,setListLoading] = useState(true);
   const [detailLoading,setDetailLoading]=useState(false);
   const loading=listLoading || (tab==='task' && detailLoading);
-  const [refresh,setRefresh] = useState(0), [selected,setSelected] = useState(''), [filter,setFilter] = useState('all'), [query,setQuery] = useState(''), [range,setRange] = useState('all');
+  const [selected,setSelected] = useState(''), [filter,setFilter] = useState('all'), [query,setQuery] = useState(''), [range,setRange] = useState('all');
   const reload=useCallback(()=>setRefresh(n=>n+1),[]);
   const currentJob=visibleJobs.find(j=>j.uid===uid);
   const historicalEnd=currentJob?.completed_at;
   const historyDay=historicalEnd && historicalEnd<Date.now()/1000-86400
     ? String(Math.floor(historicalEnd/86400)) : '';
-  const taskSync=useTaskSync(tab==='task' && mode==='api',taskCluster,taskPool,historyDay,reload);
-  const refreshTask=mode==='api'?taskSync.refresh:reload;
+  const taskSync=useTaskSync(tab==='task' && mode==='api' && clusters.length>0,cluster,pool,historyDay,reload);
+  const refreshTask=mode==='api' && clusters.length?taskSync.refresh:reload;
+  const readJobList=mode==='demo'||(tab==='task' && clusters.length>0);
   useEffect(() => {
+    if(!readJobList){setJobs([]);setListLoading(false);setJobsFailed(false);return;}
     const controller = new AbortController(); setListLoading(true); setTaskFailed(false);
     setJobsFailed(false);
-    loadJobs(mode,controller.signal,tab==='task' ? {job_type:'ElasticJob'} : {}).then(items => { if(controller.signal.aborted) return; setJobs([...items]); setUid(previous => previous || items[0]?.uid || ''); setListLoading(false); }).catch(() => { if(!controller.signal.aborted) { setJobsFailed(true); setListLoading(false); } });
+    loadJobs(mode,controller.signal,tab==='task' ? {job_type:'ElasticJob'} : {}).then(({items}) => { if(controller.signal.aborted) return; setJobs([...items]); setUid(previous => previous || items[0]?.uid || ''); setListLoading(false); }).catch(() => { if(!controller.signal.aborted) { setJobsFailed(true); setListLoading(false); } });
     return () => controller.abort();
-  },[mode,refresh,tab]);
+  },[mode,refresh,tab,readJobList]);
   useEffect(() => {
     if(!needsScope)return;
     const controller=new AbortController();
     const filters={job_type:'ElasticJob', ...(cluster && {cluster}), ...(pool && {resource_pool:pool})};
-    loadJobs(mode,controller.signal,filters).then(items=>{
+    loadJobs(mode,controller.signal,filters).then(({items})=>{
       if(!controller.signal.aborted)setScoped({key:scopeKey,items,failed:false});
     }).catch(()=>{if(!controller.signal.aborted)setScoped({key:scopeKey,items:[],failed:true});});
     return ()=>controller.abort();
@@ -81,10 +87,10 @@ export default function App() {
     <aside className="sidebar"><a className="brand" href="#top">DLRover</a><nav><a href="#jct"><Home size={19}/>总览</a><a href="#top"><ClipboardList size={19}/>训练任务</a><a className="active" href="#analysis"><BarChart3 size={19}/>弹性分析</a><a href="#events"><CalendarDays size={19}/>事件记录</a></nav><div className="sidebar-footer"><span className="live-dot"/>弹性训练观测台<small>DLRover / Elastic Insights</small></div></aside>
     <main id="top" className={tab==='cluster'?'cluster-page':'task-page'}><header><div><h1>弹性收益与事件 {tab==='task' && data && <Badge tone={data.job.status==='completed'?'green':'blue'}>{data.job.status==='completed'?<><Check size={12}/> 已完成</>:data.job.status==='running'?'运行中':data.job.status==='failed'?'失败':data.job.status==='cancelled'?'已取消':'生命周期未知'}</Badge>}</h1><p>{tab==='cluster'?'集群收益总览':data?.job.name ?? '选择训练作业'} <span className="muted">/ {data?.job.namespace ?? 'Elastic training observability'}</span></p></div><div className="header-right"><Badge tone={mode==='demo'?'blue':'neutral'}>{mode==='demo'?'示例数据 · 非真实采集':'API 数据'}</Badge><label className="mode-label">数据模式<select aria-label="数据模式" value={mode} onChange={e=>{setJobs([]);setLinkedUid('');setUid('');setTaskCluster('');setTaskPool('');setMode(e.target.value as Mode);}}><option value="demo">演示模式</option><option value="api">真实 API</option></select></label></div></header>
     <div className="tabs page-tabs" role="tablist" aria-label="分析范围">{[['cluster','集群总览'],['task','弹性任务分析']].map(([key,label])=><button role="tab" aria-selected={tab===key} className={tab===key?'selected':''} key={key} onClick={()=>setTab(key)}>{label}</button>)}</div>
-    {tab==='cluster'?<Baselines key={mode} mode={mode} jobs={masterJobs} loadingJobs={loading && !jobs.length && !jobsFailed} jobsFailed={jobsFailed} onRefresh={()=>setRefresh(v=>v+1)} onJob={job=>{setLinkedUid(job.dlrover_uid??job.uid);setTaskCluster(job.cluster);setTaskPool(job.resource_pool??'');setUid(job.dlrover_uid??job.uid);setRange('all');setFilter('all');setQuery('');setTab('task');}}/>:<>
+    {tab==='cluster'?<Baselines key={mode} mode={mode} options={options} jobs={masterJobs} loadingJobs={loading && !jobs.length && !jobsFailed} jobsFailed={jobsFailed} onRefresh={()=>setRefresh(v=>v+1)} onJob={job=>{setLinkedUid(job.dlrover_uid??job.uid);setTaskCluster(job.cluster);setTaskPool(job.resource_pool??'');setUid(job.dlrover_uid??job.uid);setRange('all');setFilter('all');setQuery('');setTab('task');}}/>:<>
     <div className="toolbar task-filters">
       <label>集群<select value={cluster} disabled={!clusters.length} onChange={e=>{setLinkedUid('');setTaskCluster(e.target.value);setTaskPool('');setUid(uid);}}>
-        <option value="">全部集群</option>{clusters.map(c=><option key={c}>{c}</option>)}
+        <option value="">{clusters.length?"全部集群":"未配置集群"}</option>{clusters.map(c=><option key={c}>{c}</option>)}
       </select></label>
       <label>资源池<select value={pool} disabled={!pools.length} onChange={e=>{setLinkedUid('');setTaskPool(e.target.value);setUid(uid);}}>
         <option value="">全部资源池</option>{pools.map(p=><option key={p}>{p}</option>)}
@@ -115,7 +121,7 @@ function TaskOverview({data}:{data:Dashboard}) {
   const component=data.job.timing_source==='component';
   const {jct,summary}=data;
   const effective=data.events.filter(isEffectiveEvent).length;
-  const effectiveValue=summary.complete?fmt(effective,'次'):effective?`≥ ${fmt(effective,'次')}`:'—';
+  const effectiveValue=summary.complete || data.events.length>0?fmt(effective,'次'):'—';
   const source=jct.baseline_source;
   return <section className="panel" id="jct">
     <div className="section-heading">
@@ -146,7 +152,7 @@ function TaskOverview({data}:{data:Dashboard}) {
         <div className={'metric-value '+gainTone(ratio)}>{fmt(!component&&finite(ratio)?ratio*100:null,'%',true)}</div>
       </div>
       <Metric icon={<Layers/>} title="有效弹性次数" value={effectiveValue}
-        hint={summary.complete?'执行完成且收益评估已采纳':'仅计已确认有效的调整 · 记录不完整'}/>
+        hint={summary.complete?'执行完成且评估通过或已采纳':'按已记录事件统计 · 执行完成且评估通过或已采纳'}/>
     </div>
     <div className="footnote"><Info size={14}/>基线冻结于 {clock(jct.baseline_frozen_at)} · 来源：{jct.baseline_description}</div>
   </section>;

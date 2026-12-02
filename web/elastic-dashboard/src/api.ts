@@ -30,10 +30,10 @@ export async function requestJson<T>(
 }
 
 export async function loadJobs(mode: Mode, signal: AbortSignal, filters: {job_type?:string;cluster?:string;resource_pool?:string} = {}) {
-  if (mode === 'demo') return demoJobs.filter(j => (!filters.job_type || filters.job_type===j.job_type) && (!filters.cluster || filters.cluster===j.cluster) && (!filters.resource_pool || filters.resource_pool===j.resource_pool));
+  if (mode === 'demo') return {items:demoJobs.filter(j => (!filters.job_type || filters.job_type===j.job_type) && (!filters.cluster || filters.cluster===j.cluster) && (!filters.resource_pool || filters.resource_pool===j.resource_pool))};
   const query=new URLSearchParams(filters).toString();
   return requestJson('作业列表', '/api/v1/elastic/jobs'+(query?'?'+query:''), {signal}, body =>
-    z.object({ items: z.array(jobSchema) }).parse(body).items);
+    z.object({ items: z.array(jobSchema) }).parse(body));
 }
 export async function loadDashboard(mode: Mode, uid: string, signal: AbortSignal) {
   if (mode === 'demo') return dashboardSchema.parse(demoDashboard(uid));

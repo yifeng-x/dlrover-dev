@@ -92,9 +92,11 @@ def test_manifest_internal_service_and_precreated_schema():
     assert "exec python -m dlrover.dashboard.elastic" in script
     assert "--host 0.0.0.0 --port 8080" in script
     assert "args" not in container
-    assert not pod.get(
-        "volumes"
-    )  # No local event DB/PVC in stateless API Pods.
+    config = yaml.safe_load((root / "configmap.yaml").read_text())
+    assert yaml.safe_load(config["data"]["filter-options.yaml"]) == {}
+    volume, = pod["volumes"]
+    assert volume["configMap"]["items"] == [{"key": "filter-options.yaml", "path": "filter-options.yaml"}]
+    assert container["volumeMounts"] == [dict(name=volume["name"], mountPath="/etc/dlrover/dashboard", readOnly=True)]
     assert container["envFrom"] == [
         {"configMapRef": {"name": "elastic-dashboard-config"}}
     ]
@@ -182,3 +184,25 @@ def test_async_delivery_continues_after_failure_and_snapshots_payload(
     assert received[1]["event_id"] == "recovered"
     sink({"event_id": "oversized", "data": "x" * (1024 * 1024)})
     assert sink.dropped == 1
+
+
+def test_filter_options_reread_projected_file(tmp_path, monkeypatch):
+    from dlrover.dashboard.elastic.filter_options import filter_options
+
+    path = tmp_path / "filter-options.yaml"
+    monkeypatch.setenv("DLROVER_FILTER_OPTIONS_FILE", str(path))
+    assert filter_options() == []
+    path.write_text("east: [共享池, A100, 共享池]\nwest: []")
+    assert filter_options() == [
+        dict(cluster="east", resource_pools=["共享池", "A100"]),
+        dict(cluster="west", resource_pools=[]),
+    ]
+    replacement = tmp_path / "new-file"
+    replacement.write_text("west: [H100]")
+    replacement.replace(path)
+    assert filter_options() == [dict(cluster="west", resource_pools=["H100"])]
+    path.write_text("west: H100")
+    with pytest.raises(ValueError):
+        filter_options()
+    path.write_text("{}")
+    assert filter_options() == []

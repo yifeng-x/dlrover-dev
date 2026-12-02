@@ -14,30 +14,49 @@ def preview(service, form):
     pool = form.get("resource_pool") or ""
     if pool:
         text(pool, "resource_pool")
+
     name = text(form.get("name"), "name")
     kind = form.get("kind")
     if kind not in ("disabled", "enabled"):
         raise ValueError("请选择基线类型")
+    
     strategy = text(form.get("strategy"), "策略版本") if kind == "enabled" else None
     if form.get("confirmed") is not True:
         raise ValueError("请确认周期内资源池的弹性场景")
+    
     now = service.clock()
     start, end = form.get("start"), form.get("end")
     if not (finite(start) and finite(end) and 0 <= start < end <= now):
         raise ValueError("请选择已结束的有效基线周期")
+    
     cutoff = form.get("preview_cutoff", now)
     if not finite(cutoff) or not end <= cutoff <= now:
         raise ValueError("统计截止时间无效，请重新预览")
+    
     period = period_metrics(service, cluster, pool, start, end, cutoff)
     if not period["jobs"]:
         raise ValueError("该周期没有完成任务")
-    if kind == "disabled" and (any(t["elasticity_enabled"] or t["schedule_type"] == "弹性调度" for t in period["jobs"])
-                               or any(a["adjusted"] for a in period["activity"].values())):
-        raise ValueError("该周期包含弹性调度或已完成的调整，请核对基线类型和周期")
+    
+    # A pool running an elastic strategy may also finish ordinary jobs.
+    switches = {t["uid"]: (t["name"], t["elasticity_enabled"]) for t in period["jobs"]}
+    for uid, activity in period["activity"].items():
+        if kind == "disabled" and (activity["started"] or activity["adjusted"]):
+            raise ValueError(f"任务「{activity['name']}」在该周期有调整执行记录，请核对基线周期")
+        if activity["job_type"] == "ElasticJob":
+            switches.setdefault(uid, (activity["name"], activity["elasticity_enabled"]))
+    for task_name, enabled in switches.values():
+        if enabled is None:
+            raise ValueError(f"任务「{task_name}」弹性开关待确认，请同步任务配置后再创建基线")
+        if kind == "disabled" and enabled:
+            raise ValueError(f"任务「{task_name}」已开启弹性，请核对基线类型和周期")
+    if kind == "enabled" and not any(enabled for _, enabled in switches.values()):
+        raise ValueError("该周期未发现明确开启弹性的任务，请核对基线类型和周期")
+
     snapshot = dict(cluster=cluster, resource_pool=pool, name=name, kind=kind,
                     strategy=strategy, source="manual", start=start, end=end,
                     metrics=period["metrics"],
-                    version=1)
+                    version=1
+                )
     snapshot["cutoff"] = cutoff
     digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
     return dict(snapshot, id=digest)
