@@ -13,7 +13,7 @@ export const evaluationSchema = z.object({
   state: z.string().nullable(), reported: z.boolean().nullable(),
 });
 export const eventSchema = z.object({
-  id: z.string(), plan_id: z.string().nullable(), occurred_at: timestamp,
+  id: z.string(), plan_id: z.string().nullable(), occurred_at: timestamp, ended_at: timestamp.nullish(),
   type: z.enum(['expand', 'shrink', 'other']), trigger: z.string(),
   before_gpus: nullable, target_gpus: nullable, actual_gpus: nullable,
   execution_status: z.enum(['pending', 'running', 'completed', 'failed', 'skipped', 'unknown']),
@@ -21,7 +21,7 @@ export const eventSchema = z.object({
   interruption_basis: z.enum(["control_estimate", "worker_processes", "training_progress"]).nullable().optional(),
   reason: z.string(), interruption_seconds: nullable, interruption_start: timestamp.nullable(), interruption_end: timestamp.nullable(),
   evaluation: evaluationSchema.nullable(),
-  stages: z.array(z.object({ name: z.string(), at: timestamp })),
+  stages: z.array(z.object({ name: z.string(), at: timestamp, reported_at: timestamp.optional(), time_upper_bound:z.boolean().optional() })),
   before_finish_at: timestamp.nullable(), after_finish_at: timestamp.nullable(),
 });
 export const dashboardSchema = z.object({

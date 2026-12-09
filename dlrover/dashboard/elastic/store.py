@@ -15,6 +15,8 @@
 
 import json
 import math
+import re
+import time
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -26,6 +28,14 @@ def finite(value):
         and not isinstance(value, bool)
         and math.isfinite(value)
     )
+
+
+def seconds(value):
+    return None if value is None else math.floor(value)
+
+
+def platform_times(submitted, completed, queued, pool, uid):
+    return seconds(submitted), seconds(completed), seconds(queued), pool, uid
 
 
 def text(value, name):
@@ -65,7 +75,15 @@ def event_values(event):
     )
     if len(payload.encode("utf-8")) > 1024 * 1024:
         raise ValueError("Event exceeds 1 MiB")
-    return event_id, at, payload
+    return event_id, seconds(at), payload
+
+
+def ordered_events(payloads):
+    # Retain source order within each stored second, even after delayed delivery.
+    return sorted(
+        (json.loads(payload) for payload in payloads),
+        key=lambda event: event["occurred_at"],
+    )
 
 
 def lifecycle_values(job):
@@ -90,7 +108,13 @@ def lifecycle_values(job):
     ):
         raise ValueError("Invalid completed lifecycle")
     job_metadata(job)
-    return status, submitted, completed, observed
+    return status, seconds(submitted), seconds(completed), seconds(observed)
+
+
+def advances_lifecycle(old_status, new_status):
+    # Multiple snapshots can share the same persisted second.
+    return (old_status == "unknown" and new_status != "unknown"
+            or old_status == "running" and new_status in ("completed", "failed", "cancelled"))
 
 
 def job_metadata(job):
@@ -121,27 +145,78 @@ class EventStore:
                     uid TEXT PRIMARY KEY, name TEXT NOT NULL,
                     cluster TEXT NOT NULL, namespace TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'unknown',
-                    submitted_at REAL, completed_at REAL,
-                    lifecycle_observed_at REAL
+                    submitted_at INTEGER, completed_at INTEGER,
+                    lifecycle_observed_at INTEGER
                 );
                 CREATE TABLE IF NOT EXISTS events (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     event_id TEXT NOT NULL UNIQUE,
                     job_uid TEXT NOT NULL REFERENCES jobs(uid),
-                    occurred_at REAL NOT NULL, payload TEXT NOT NULL
+                    occurred_at INTEGER NOT NULL, payload TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS event_job_time
                     ON events(job_uid, occurred_at, seq);
             """)
 
+            db.execute("PRAGMA foreign_keys=OFF")
+            db.execute("BEGIN IMMEDIATE")
+            baseline_columns = {row[1] for row in db.execute("PRAGMA table_info(cluster_baselines)")}
+            for column, definition, key in (
+                ("baseline_name", "TEXT", 'name'),
+                ("baseline_type", "TEXT", 'kind'),
+                ("resource_pool", "TEXT", 'resource_pool'),
+                ("period_start", "INTEGER", 'start'),
+                ("period_end", "INTEGER", 'end'),
+                ("metrics_snapshot", "TEXT", 'metrics'),
+                ("created_at", "INTEGER", None),
+            ):
+                if column not in baseline_columns:
+                    db.execute(f"ALTER TABLE cluster_baselines ADD COLUMN {column} {definition}")
+                    if key:
+                        value = "CAST(json_extract(payload, ?) AS INTEGER)" if definition == "INTEGER" else "json_extract(payload, ?)"
+                        db.execute(f"UPDATE cluster_baselines SET {column}={value}", ("$."+key,))
             columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
             for key in ("platform_submitted_at", "platform_completed_at", "queue_seconds"):
                 if key not in columns:
-                    db.execute(f"ALTER TABLE jobs ADD COLUMN {key} REAL")
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {key} INTEGER")
             for key in ("resource_pool", "job_type", "platform_type", "platform_task_id", "elasticity_enabled"):
                 if key not in columns:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {key} " +
                                ("INTEGER" if key == "elasticity_enabled" else "TEXT"))
+
+            self._upgrade_second_columns(db)
+
+    @staticmethod
+    def _upgrade_second_columns(db):
+        # A REAL-affinity column converts even integer inserts back to floats.
+        for table, times in {
+            "jobs": ("submitted_at", "completed_at", "platform_submitted_at",
+                     "platform_completed_at", "lifecycle_observed_at", "queue_seconds"),
+            "events": ("occurred_at",),
+            "cluster_baselines": ("period_start", "period_end", "created_at"),
+        }.items():
+            columns = db.execute(f"PRAGMA table_info({table})").fetchall()
+            time_columns = [row for row in columns if row["name"] in times]
+            if all(row["type"].upper() == "INTEGER" for row in time_columns):
+                continue
+            schema = db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone()[0]
+            definition = schema[schema.index("("):]
+            for key in times:
+                definition = re.sub(rf"\b{key}\s+REAL\b", key + " INTEGER", definition, flags=re.I)
+            indexes = db.execute(
+                "SELECT sql FROM sqlite_master WHERE tbl_name=? "
+                "AND type IN ('index','trigger') AND sql IS NOT NULL", (table,)
+            ).fetchall()
+            fields = [row["name"] for row in columns]
+            values = [f"CAST({key} AS INTEGER)" if key in times else key for key in fields]
+            db.execute(f"CREATE TABLE {table}_seconds {definition}")
+            db.execute(f"INSERT INTO {table}_seconds SELECT {','.join(values)} FROM {table}")
+            db.execute(f"DROP TABLE {table}")
+            db.execute(f"ALTER TABLE {table}_seconds RENAME TO {table}")
+            for row in indexes:
+                db.execute(row[0])
 
     @contextmanager
     def connect(self):
@@ -202,7 +277,9 @@ class EventStore:
             if old["lifecycle_observed_at"] is not None:
                 if observed < old["lifecycle_observed_at"]:
                     return False
-                if observed == old["lifecycle_observed_at"]:
+                if old["status"] in ("completed", "failed", "cancelled") and status == "running":
+                    return False
+                if observed == old["lifecycle_observed_at"] and not advances_lifecycle(old["status"], status):
                     if (status, submitted, completed) != (
                         old["status"],
                         old["submitted_at"],
@@ -214,8 +291,6 @@ class EventStore:
                     return False
             for key, value in job_metadata(job).items():
                 db.execute(f"UPDATE jobs SET {key}=? WHERE uid=?", (value, uid))
-            if old["status"] in ("completed", "failed", "cancelled") and status == "running":
-                return False
             db.execute(
                 "UPDATE jobs SET status=?,submitted_at=?,completed_at=?,"
                 "lifecycle_observed_at=? WHERE uid=?",
@@ -226,7 +301,7 @@ class EventStore:
     def update_platform_tasks(self, updates):
         with self.connect() as db:
             db.executemany("""UPDATE jobs SET job_type='ElasticJob', platform_submitted_at=?, platform_completed_at=?,
-                queue_seconds=?, resource_pool=COALESCE(?,resource_pool) WHERE uid=?""", updates)
+                queue_seconds=?, resource_pool=COALESCE(?,resource_pool) WHERE uid=?""", (platform_times(*row) for row in updates))
 
     def jobs(self, **filters):
         if filters.keys() - {"cluster", "resource_pool", "job_type"}:
@@ -253,12 +328,16 @@ class EventStore:
                 raise ValueError(
                     "Job exceeds 10000 events; pagination is required"
                 )
-            return dict(job), [json.loads(row[0]) for row in rows]
+            return dict(job), ordered_events(row[0] for row in rows)
 
     def save_baseline(self, snapshot):
         with self.connect() as db:
-            db.execute("INSERT INTO cluster_baselines (id, cluster, payload) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
-                       (snapshot["id"], snapshot["cluster"], json.dumps(snapshot)))
+            db.execute("""INSERT INTO cluster_baselines (id, cluster, payload, baseline_name, baseline_type, resource_pool,
+                        period_start, period_end, metrics_snapshot, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)
+                        ON CONFLICT(id) DO NOTHING""",
+                       (snapshot["id"], snapshot["cluster"], json.dumps(snapshot), snapshot["name"], snapshot["kind"],
+                        snapshot["resource_pool"], seconds(snapshot.get("start")), seconds(snapshot.get("end")),
+                        json.dumps(snapshot["metrics"]), int(time.time())))
             return json.loads(db.execute("SELECT payload FROM cluster_baselines WHERE id=?",
                                          (snapshot["id"],)).fetchone()[0])
 
@@ -266,10 +345,10 @@ class EventStore:
         sql = "SELECT payload FROM cluster_baselines WHERE cluster=?"
         params = [cluster]
         if kind is not None:
-            sql += " AND json_extract(payload, '$.kind')=?"
+            sql += " AND baseline_type=?"
             params.append(kind)
-        if resource_pool is not None:
-            sql += " AND json_extract(payload, '$.resource_pool')=?"
+        if resource_pool:
+            sql += " AND resource_pool=?"
             params.append(resource_pool)
         with self.connect() as db:
             return [json.loads(row[0]) for row in db.execute(sql, params)]

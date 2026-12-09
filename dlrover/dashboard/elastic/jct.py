@@ -20,6 +20,9 @@ from .store import finite
 
 def durations(job, now):
     start, end = job.get("submitted_at"), job.get("completed_at")
+    # Component completion times are stored at one-second resolution.
+    if job.get("timing_source") == "component" and finite(start) and finite(end):
+        start = math.floor(start)
     actual = elapsed = None
     state = "unavailable"
     if finite(start) and 0 <= start <= now:

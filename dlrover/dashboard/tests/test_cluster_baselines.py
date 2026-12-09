@@ -1,3 +1,6 @@
+import json
+import sqlite3
+
 import pytest
 
 from dlrover.dashboard.elastic.aggregate import DashboardService
@@ -37,7 +40,12 @@ def test_manual_snapshot_pool_cutoff_and_persistence(tmp_path, platform):
     assert EventStore(path).baselines("c") == [snap]
     assert store.baselines("c", "disabled", "A") == [snap]
     assert store.baselines("c", "enabled", "A") == []
-    assert store.baselines("c", "disabled", "") == []
+    assert store.baselines("c", "disabled", "") == [snap]
+    with store.connect() as db:
+        row = db.execute("SELECT * FROM cluster_baselines").fetchone()
+        assert (row["baseline_name"], row["baseline_type"], row["period_start"], row["period_end"]) == ("test", "disabled", 5, 65)
+        assert row["created_at"] > 0
+        assert json.loads(row["metrics_snapshot"]) == snap["metrics"]
     for change in (dict(confirmed=False), dict(end=101), dict(resource_pool="C")):
         with pytest.raises(ValueError):
             preview(service, dict(form, **change))
@@ -171,7 +179,8 @@ def test_baseline_http_preview_save_and_reload(tmp_path, platform):
     assert EventStore(tmp_path / "baseline.db").baselines("c", "disabled", "A") == [snapshot]
 
 
-def test_real_api_with_mock_platform_and_master_records(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mock_mode", [False, True])
+def test_real_api_with_mock_platform_and_master_records(tmp_path, monkeypatch, mock_mode):
     import json
     import threading
     from urllib.error import HTTPError
@@ -192,7 +201,10 @@ def test_real_api_with_mock_platform_and_master_records(tmp_path, monkeypatch):
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         base = f"http://127.0.0.1:{server.server_port}"
-        monkeypatch.setenv("DLROVER_LOW_CODE_FINISHED_TASK_URL", base + mock_low_code.PATH)
+        endpoint = base + mock_low_code.PATH
+        monkeypatch.setenv("DLROVER_LOW_CODE_MOCK", str(mock_mode).lower())
+        monkeypatch.setenv("DLROVER_LOW_CODE_FINISHED_TASK_URL", "" if mock_mode else endpoint)
+        monkeypatch.setenv("DLROVER_LOW_CODE_MOCK_URL", endpoint if mock_mode else "")
 
         def api(path, body=None):
             req = Request(base + "/api/v1/elastic/" + path,
@@ -307,3 +319,19 @@ def test_baseline_uses_switch_for_elastic_job_without_adjustment(tmp_path, monke
                               occurred_at=at, **fields))
         with pytest.raises(ValueError, match="training.*调整执行记录"):
             preview(service, dict(form, kind="disabled"))
+
+def test_upgrade_existing_baseline_columns(tmp_path):
+    path = tmp_path / "legacy.db"
+    snapshot = dict(id="legacy", cluster="c", kind="disabled", name="saved", start=10,
+                    end=20, resource_pool="A", metrics={"measured_jobs": 1}, cutoff=30)
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE cluster_baselines(id TEXT PRIMARY KEY,cluster TEXT,payload TEXT)")
+        db.execute("INSERT INTO cluster_baselines VALUES(?,?,?)", ("legacy", "c", json.dumps(snapshot)))
+    store = EventStore(path)
+    assert store.baselines("c", "disabled", "") == [snapshot]
+    with store.connect() as db:
+        row = db.execute("SELECT * FROM cluster_baselines").fetchone()
+        assert row["period_start"] == 10 and row["period_end"] == 20
+        assert row["baseline_type"] == "disabled" and row["baseline_name"] == "saved"
+        assert json.loads(row["metrics_snapshot"]) == snapshot["metrics"]
+        assert row["created_at"] is None

@@ -11,18 +11,28 @@ function inputTime(seconds: number) {
 
 export default function Trend(props: TrendProps) {
   const latest = props.data.jct.completed_at ?? props.data.generated_at;
-  const [minutes, setMinutes] = useState(5);
+  const [minutes, setMinutes] = useState<number|null>(null);
+  const active = props.events.find(e=>e.id===props.selected) ?? props.events[0];
   const [custom, setCustom] = useState<Bounds | null>(null);
   const [editing, setEditing] = useState(false);
   const [draftStart, setDraftStart] = useState('');
   const [draftEnd, setDraftEnd] = useState('');
   const [error, setError] = useState('');
-  const bounds = custom ?? { start: latest - minutes * 60, end: latest };
+  const eventEnd = active && (active.ended_at ?? (
+    ['running','pending'].includes(active.execution_status) ? latest :
+    Math.max(active.occurred_at, active.interruption_end??0, ...active.stages.map(s=>s.at))));
+  const eventWindow = active && eventEnd!=null ? {
+    start:active.occurred_at, end:Math.max(active.occurred_at+1,eventEnd)
+  } : null;
+  const bounds = custom ?? (minutes===null && eventWindow ? eventWindow :
+    {start:latest-(minutes??5)*60,end:latest});
 
   return <>
     <div className="trend-range" role="group" aria-label="横坐标时间范围">
       <strong>时间范围</strong>
-      {[1, 5, 10].map(value => <button key={value} type="button" aria-pressed={!custom && value === minutes}
+      <button type="button" disabled={!eventWindow} aria-pressed={!custom && minutes===null && !!eventWindow}
+        onClick={()=>{setMinutes(null);setCustom(null);setEditing(false);}}>弹性事件窗口</button>
+      {[1, 5, 10].map(value => <button key={value} type="button" aria-pressed={!custom && value === (minutes??(eventWindow?null:5))}
         onClick={() => { setMinutes(value); setCustom(null); setEditing(false); }}>{value} 分钟</button>)}
       <button type="button" aria-expanded={editing} aria-pressed={!!custom} onClick={() => {
         setDraftStart(inputTime(bounds.start)); setDraftEnd(inputTime(bounds.end));
@@ -100,13 +110,13 @@ export function TrendPlot({ data, events, selected, onSelect, start, end }: Tren
   const current = hover && points.reduce<(typeof points)[number] | undefined>((nearest, point) =>
     !nearest || Math.abs(point.at - hover.at) < Math.abs(nearest.at - hover.at) ? point : nearest, undefined);
   const tipWidth = 178;
-  const activeEvent = events.find(e => e.id === selected);
-  const milestones = (activeEvent?.stages ?? []).filter(s => /恢复|评估|进程已启动/.test(s.name));
+  const activeEvent = events.find(e => e.id === selected) ?? events[0];
+  const milestones = (activeEvent?.stages ?? []).filter(s => /checkpoint|恢复|评估|进程已启动|^完成$/i.test(s.name));
   if (finite(data.jct.completed_at)) milestones.push({ name: '任务完成', at: data.jct.completed_at });
   const entries = [
     ...events.map(e => ({at:e.occurred_at, label:{expand:'扩容', shrink:'缩容', other:'调整'}[e.type],
       color:e.execution_status==='failed'?'#d84c4c':e.execution_status==='skipped'?'#758296':e.type==='shrink'?'#138d81':'#1769ff', key:e.id, id:e.id})),
-    ...milestones.map((s,i) => ({at:s.at,label:s.name,color:'#1769ff',key:`stage-${i}`,id:undefined})),
+    ...milestones.map((s,i) => ({at:s.at,label:s.name+(s.time_upper_bound?'（最晚）':''),color:'#1769ff',key:`stage-${i}`,id:undefined})),
   ];
   const markers = entries.filter(m => m.at >= start && m.at <= end).sort((a,b) => a.at-b.at)
     .map(m => marker(m.at, `${clock(m.at)} ${m.label}`, m.color, m.key, m.id));

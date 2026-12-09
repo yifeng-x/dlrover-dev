@@ -348,6 +348,49 @@ def make_scaler(trial):
     return obj
 
 
+def test_recovery_releases_locks_after_incomplete_journal(trial):
+    begin(trial)
+    scaler = make_scaler(trial)
+    journal = trial.store.load()
+    del journal["original"]
+    trial.store.save(journal)
+    trial.leave()
+
+    context = Context.singleton_instance()
+    with patch.object(context, "enable_elastic_resource", False):
+        with pytest.raises(KeyError, match="original"):
+            scaler.resume_exploration()
+        assert not context.enable_elastic_resource
+    assert scaler.vertical_metrics.inflight.collect()[0].samples[0].value == 0
+    assert not scaler._scaling_lock.locked()
+    assert trial.store.lock is None
+    assert trial.store.load() == journal
+
+
+def test_recovery_releases_locks_after_report_failure(trial):
+    begin(trial)
+    scaler = make_scaler(trial)
+    trial.leave()
+    context = Context.singleton_instance()
+    with patch.object(context, "enable_elastic_resource", False), patch(
+        "dlrover.python.master.node.job_resource_scaler.threading.Thread"
+    ) as thread:
+        scaler.resume_exploration()
+        thread.return_value.start.assert_called_once()
+        assert scaler._scaling_lock.locked()
+        assert trial.store.lock is not None
+        with patch.object(
+            scaler, "_observe_exploration",
+            side_effect=lambda: trial.finish("FAILED", "interrupted_execution"),
+        ), patch.object(trial, "report_result", side_effect=OSError("offline")):
+            with pytest.raises(OSError, match="offline"):
+                thread.call_args.kwargs["target"]()
+        assert not context.enable_elastic_resource
+    assert scaler.vertical_metrics.inflight.collect()[0].samples[0].value == 0
+    assert not scaler._scaling_lock.locked()
+    assert trial.store.lock is None
+
+
 def test_observation_holds_existing_scaling_mutex(trial):
     begin(trial)
     scaler = make_scaler(trial)

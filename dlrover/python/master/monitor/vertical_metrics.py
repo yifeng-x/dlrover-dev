@@ -5,10 +5,14 @@
 import math
 import threading
 import time
+from typing import TYPE_CHECKING, Optional
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
 from dlrover.python.common.constants import VerticalElasticPhaseType as Phase
+
+if TYPE_CHECKING:
+    from dlrover.python.master.monitor.vertical_events import VerticalElasticEvents
 
 
 class VerticalExecutionMetrics:
@@ -17,7 +21,7 @@ class VerticalExecutionMetrics:
         self._wall_clock = wall_clock
         self._observation_ready = True
         self._recovered_at = 0
-        self.events = None
+        self.events: Optional["VerticalElasticEvents"] = None
         self._lock = threading.Lock()
         self._registry = CollectorRegistry()
         prefix = "dlrover_master_vertical_"

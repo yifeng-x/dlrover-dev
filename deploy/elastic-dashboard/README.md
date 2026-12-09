@@ -4,7 +4,7 @@
 
 ## 准备
 
-1. 新库执行 [schema.sql](../../dlrover/dashboard/elastic/schema.sql)。已有 `jobs` 的库执行 [migrate_baselines.sql](../../dlrover/dashboard/elastic/migrate_baselines.sql)，可重复执行。仍使用旧表名 `elastic_jobs` 的库先执行一次 [migrate_jobs.sql](../../dlrover/dashboard/elastic/migrate_jobs.sql)。已有库还需执行 [migrate_platform_timing.sql](../../dlrover/dashboard/elastic/migrate_platform_timing.sql)。运行账号需要 `jobs`、`elastic_events`、`cluster_baselines` 的 SELECT、INSERT、UPDATE 权限。真实 API 模式把确认的基线周期、场景和指标快照写入 `cluster_baselines.payload`，部署后可通过 `SHOW CREATE TABLE cluster_baselines` 核对表结构。
+1. 新库执行 [schema.sql](../../dlrover/dashboard/elastic/schema.sql)。已有 `jobs` 的库执行 [migrate_baselines.sql](../../dlrover/dashboard/elastic/migrate_baselines.sql)，可重复执行。仍使用旧表名 `elastic_jobs` 的库先执行一次 [migrate_jobs.sql](../../dlrover/dashboard/elastic/migrate_jobs.sql)。已有库还需执行 [migrate_platform_timing.sql](../../dlrover/dashboard/elastic/migrate_platform_timing.sql)。已有库在上述迁移后，暂停 Dashboard 写入并执行 [migrate_integer_seconds.sql](../../dlrover/dashboard/elastic/migrate_integer_seconds.sql)，将三张表的时间列统一为整数秒。运行账号需要 `jobs`、`elastic_events`、`cluster_baselines` 的 SELECT、INSERT、UPDATE 权限。真实 API 模式保存完整基线，并分别写入名称、类型、资源池、周期起止、指标快照与创建时间字段。升级脚本从历史 payload 回填可恢复的字段，历史记录的真实创建时间未知时保留 NULL，部署后可通过 `SHOW CREATE TABLE cluster_baselines` 核对表结构。
 2. 在 [configmap.yaml](configmap.yaml) 填写数据库连接参数和 Prometheus 地址，实际密码按现有内部配置流程注入，不提交到仓库。
 3. 构建并推送镜像，将 [deployment.yaml](deployment.yaml) 的 `image` 改为实际地址：
 
@@ -143,11 +143,12 @@ Dashboard Pod。示例时间使用北京时间，请换为本次真实作业提�
 filter-options.yaml: |
   default: ["A100 训练池"]
 DLROVER_CLUSTER: "default"
-DLROVER_LOW_CODE_FINISHED_TASK_URL: "http://127.0.0.1:8080/api/metrics-manage/v1/finished-task-list"
+DLROVER_LOW_CODE_MOCK: "true"
 DLROVER_LOW_CODE_MOCK_BASELINE_START: "2026-11-25 09:00:00"
 DLROVER_LOW_CODE_MOCK_POOL: "A100 训练池"
 ```
 
+- 开启 mock 后默认访问 Dashboard 自身 8080 端口的低开测试接口。使用其他端口时，通过 `DLROVER_LOW_CODE_MOCK_URL` 设置完整测试接口地址。
 - 修改集群名使其与 Master 上报值一致。设置基线开始时间后，本地低开模拟接口才可访问。
   示例生成两条普通调度任务，分别于 10:00 和 10:30 完成，排队 0 秒和 300 秒。
   选择当天 09:00–11:00 并确认该范围内没有弹性调整，预览并保存非弹性基线。
@@ -164,4 +165,4 @@ DLROVER_LOW_CODE_MOCK_POOL: "A100 训练池"
   [Master 配置、训练采样生成与手动触发步骤](../../docs/design/vertical-elastic-benefit-k8s-mock-test-cn.md)
 - 完成一次被采纳的调整并正常结束训练后，查询覆盖该事件和任务完成时间的当前周期。
   核对有效次数、任务明细中的调整记录和「弹性分析」中的同一事件，再刷新查看保存的基线。
-  接真实平台时移除 mock 基线开始时间，并将低开 URL 改为实际平台地址。
+  接真实平台时关闭 `DLROVER_LOW_CODE_MOCK`，移除 mock 基线开始时间，并配置实际平台的 `DLROVER_LOW_CODE_FINISHED_TASK_URL`。

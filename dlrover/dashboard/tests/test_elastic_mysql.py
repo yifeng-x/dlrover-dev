@@ -247,6 +247,12 @@ def test_orm_models_compile_to_existing_mysql_schema():
     )
     baseline = ClusterBaseline.__table__
     baseline_ddl = str(CreateTable(baseline).compile(dialect=dialect))
+    for name in ("submitted_at", "completed_at", "platform_submitted_at", "platform_completed_at",
+                 "lifecycle_observed_at", "queue_seconds"):
+        assert f"{name} BIGINT" in job_ddl
+    assert "occurred_at BIGINT NOT NULL" in event_ddl
+    for name in ("period_start", "period_end", "created_at"):
+        assert f"{name} BIGINT" in baseline_ddl
     assert "payload LONGTEXT NOT NULL" in baseline_ddl
     assert "utf8mb4_bin" in baseline_ddl
     assert list(baseline.primary_key.columns.keys()) == ["id"]

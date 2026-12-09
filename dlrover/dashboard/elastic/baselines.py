@@ -29,10 +29,15 @@ def preview(service, form):
     if not (finite(start) and finite(end) and 0 <= start < end <= now):
         raise ValueError("请选择已结束的有效基线周期")
     
+    start, end = int(start), int(end)
     cutoff = form.get("preview_cutoff", now)
     if not finite(cutoff) or not end <= cutoff <= now:
         raise ValueError("统计截止时间无效，请重新预览")
     
+    cutoff = int(cutoff)
+    if start == end:
+        raise ValueError("基线周期必须跨越至少一个整秒刻度")
+
     period = period_metrics(service, cluster, pool, start, end, cutoff)
     if not period["jobs"]:
         raise ValueError("该周期没有完成任务")

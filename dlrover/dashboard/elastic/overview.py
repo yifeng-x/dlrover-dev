@@ -13,7 +13,7 @@ from dlrover.python.common.log import default_logger as logger
 from .aggregate import aggregate_plan, execution_started, group_events
 from .jct import durations, statistics
 from .low_code import finished_tasks
-from .store import StoreUnavailable, finite
+from .store import StoreUnavailable, finite, seconds
 
 
 class GPUUnavailable(StoreUnavailable):
@@ -85,7 +85,8 @@ def sync_platform_tasks(store, local, tasks):
             ambiguous += 1
             continue
         job = linked[0]
-        values = (task["submitted_at"], task["completed_at"], task["queue_seconds"], task["resource_pool"])
+        values = (seconds(task["submitted_at"]), seconds(task["completed_at"]),
+                  seconds(task["queue_seconds"]), task["resource_pool"])
         previous = tuple(job.get(k) for k in (
             "platform_submitted_at", "platform_completed_at", "queue_seconds", "resource_pool"))
         if job.get("job_type") not in (None, "ElasticJob"):

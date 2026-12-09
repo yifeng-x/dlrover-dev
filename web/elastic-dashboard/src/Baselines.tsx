@@ -197,7 +197,7 @@ function useActivity(mode:Mode, ids:string[],start:number,end:number){
   return result;
 }
 
-function GpuTrend({current,baseline,start,end,real}:{real?:{mockLabel:string;current:(number|null)[];baseline:(number|null)[]};current:number|null;baseline:number|null;start:number;end:number}){
+function GpuTrend({baselineLabel,current,baseline,start,end,real}:{baselineLabel:string;real?:{mockLabel:string;current:(number|null)[];baseline:(number|null)[]};current:number|null;baseline:number|null;start:number;end:number}){
   const duration=end-start;
   const panelRef=useRef<HTMLElement>(null);
   const [chartWidth,setChartWidth]=useState(675);
@@ -239,7 +239,7 @@ function GpuTrend({current,baseline,start,end,real}:{real?:{mockLabel:string;cur
   const tickIntervals=Math.max(1,Math.min(divisions,Math.floor(plotWidth/spacing)));
   const labelY=angled ? 147+labelWidth*0.25 : 151;
   const tipWidth=172;
-  return <section ref={panelRef} className="panel"><h2>GPU 使用率趋势 {real?.mockLabel&&<small className="badge blue">{real.mockLabel}</small>}</h2>{points.every(p=>p.current===null&&p.baseline===null)?<p className="trend-empty">当前周期暂无 GPU 使用率采样</p>:
+  return <section ref={panelRef} className="panel"><h2>GPU 使用率趋势 {real?.mockLabel&&<small className="badge blue">{real.mockLabel}</small>}</h2><div className="comparison-key"><i/>{baselineLabel} <i/>当前周期</div>{points.every(p=>p.current===null&&p.baseline===null)?<p className="trend-empty">当前周期暂无 GPU 使用率采样</p>:
     <svg viewBox={`0 0 675 ${angled ? Math.ceil(labelY+labelWidth*0.25+12) : 162}`} role="img" aria-label="GPU 使用率，按周期内经过时间对齐">
       {[0,25,50,75,100].map(n=><g key={n}><text x="42" y={136-n*1.12} textAnchor="end">{n}%</text><path d={`M50 ${132-n*1.12}h600`} stroke="#e3e8ee"/></g>)}
       {(['baseline','current'] as const).map(key=><g key={key}>
@@ -340,7 +340,7 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
     setItems([]);setSelected('');setError('');setLoadingList(!!cluster);
     function apply(rows:Snapshot[]){
       if(c.signal.aborted)return;
-      const sorted=rows.filter(b=>b.kind===kind && b.resource_pool===pool)
+      const sorted=rows.filter(b=>b.kind===kind && (!pool || b.resource_pool===pool))
         .sort((a,b)=>b.end-a.end || b.cutoff-a.cutoff || a.id.localeCompare(b.id));
       setItems(sorted);
       const saved=localStorage.getItem(selectionKey)??localStorage.getItem(key)??(!demo?localStorage.getItem(key.slice(4)):null);
@@ -351,7 +351,13 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
       if(!c.signal.aborted){setError('基线列表暂不可用');setLoadingList(false);}
     }
     if(cluster && demo){
-      try { apply([...JSON.parse(localStorage.getItem(key+':items')||'[]'),...exampleBaselines(pool)]); }
+      try {
+        const prefix=mode+':baseline:';
+        const saved=Object.keys(localStorage).filter(k=>k.startsWith(prefix)&&k.endsWith(':items'))
+          .filter(k=>JSON.parse(k.slice(prefix.length,-6))[0]===cluster)
+          .flatMap(k=>JSON.parse(localStorage.getItem(k)??'[]') as Snapshot[]);
+        apply([...saved,...exampleBaselines(pool)]);
+      }
       catch { failed(); }
     }
     if(cluster && !demo){
@@ -410,12 +416,11 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
     <div className="kind-caption"><label htmlFor="comparison-kind">对比基线类型</label><BaselineKindTip comparison/></div>
     <select id="comparison-kind" value={kind} onChange={e=>chooseKind(e.target.value)}>{Object.entries(names).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>
     {items.length>0 ? <label>可选基线<select value={selected} onChange={e=>choose(e.target.value)}>
-      {items.map(b=><option key={b.id} value={b.id}>{b.name} · {period(b.start,b.end)}</option>)}
+      {items.map(b=><option key={b.id} value={b.id}>{b.name} · {!pool && (b.resource_pool||'全部资源池')+' · '}{period(b.start,b.end)}</option>)}
     </select></label> : <span role="status">{loadingList?'正在加载基线…':error||(!cluster?'请先在 ConfigMap 中配置集群':'当前集群和资源池暂无此类型的基线，请创建基线。')}</span>}
     {error&&<button type="button" onClick={()=>setRefreshList(n=>n+1)}>重试</button>}
     <span>{pool||'全部资源池'}</span>{baseline&&<span>基线周期 {period(baseline.start,baseline.end)}</span>}{valid&&<span>当前周期 {period(start,end)}</span>}
     <button className="primary" aria-haspopup="dialog" disabled={!cluster} onClick={()=>setOpen(true)}>创建基线</button></section>
-    <div className="comparison-key"><i/>{baseline?names[baseline.kind]:'对比基线'} <i/>当前周期</div>
     <div className="overview-cards">
       <OverviewMetric title="平均 JCT" icon={Clock3} tip={{
         meaning:'所选周期内完成且有有效时间记录的任务，从提交到完成的平均时长。',
@@ -448,7 +453,7 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
         <button className="row-link" onClick={()=>{setDetail(true);setFilter('effective');document.getElementById('overview-tasks')?.scrollIntoView({block:'nearest'});}}>查看有效任务 →</button>
       </OverviewMetric>
     </div>
-    <div className="overview-trends"><GpuTrend real={demo?undefined:{mockLabel:mockGpuPeriods && mockGpuPeriods+'模拟数据',current:remote?.metrics.gpu_series??[],baseline:base?.gpu_series??[]}} current={gpu} baseline={base?.gpu_utilization??null} start={start} end={end}/><section className="panel"><h2>集群排队情况</h2>
+    <div className="overview-trends"><GpuTrend baselineLabel={baseline?names[baseline.kind]:'对比基线'} real={demo?undefined:{mockLabel:mockGpuPeriods && mockGpuPeriods+'模拟数据',current:remote?.metrics.gpu_series??[],baseline:base?.gpu_series??[]}} current={gpu} baseline={base?.gpu_utilization??null} start={start} end={end}/><section className="panel"><h2>集群排队情况</h2>
     <small className="muted">{demo?'周期结束时仍在排队的任务':'周期内已完成任务的排队记录'} · 基线 → 当前</small>
     {([['jobs','集群排队任务数','个'],['waitMinutes','排队总时长','分钟'],['gpus','排队等待总GPU数','张']] as const).map(([key,label,unit])=>{
       const previous=demo||base?.queue_source==='low_code'?base?.queue?.[key]:null, current=currentQueue?.[key];

@@ -234,6 +234,7 @@ def execution_started(event):
 def aggregate_plan(key, records):
     context, stages, latest, latest_at = {}, [], None, None
     attempted = False
+    checkpoint_seen = control_seen = False
     for event in records:
         context.update(event)
         event_type = event["event_type"]
@@ -270,6 +271,22 @@ def aggregate_plan(key, records):
             and event.get("execution_status") == "failed"
         ):
             label = "执行失败"
+        if event_type == "finished" and event.get("execution_status") == "completed":
+            label = "完成"
+        if event_type == "checkpoint_ready":
+            if checkpoint_seen:
+                continue
+            checkpoint_seen = True
+            # Older Masters first reported readiness after starting replacement.
+            replacement = next((i for i, s in enumerate(stages) if s["name"] == PHASES["replacing_workers"]), None)
+            if replacement is not None:
+                stages.insert(replacement, {"name": label, "at": stages[replacement]["at"],
+                                            "reported_at": event["occurred_at"], "time_upper_bound": True})
+                continue
+        if label == "控制执行完成":
+            if control_seen:
+                continue
+            control_seen = True
         if label:
             stage = {"name": label, "at": event["occurred_at"]}
             if not stages or stage != stages[-1]:
@@ -344,6 +361,7 @@ def aggregate_plan(key, records):
         id=key,
         plan_id=context.get("plan_id"),
         occurred_at=min(e["occurred_at"] for e in records),
+        ended_at=timestamps.get("finished"),
         type=kind,
         trigger=str(trigger or "unknown"),
         before_gpus=num(before.get("total_gpus")),

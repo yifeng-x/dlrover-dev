@@ -14,10 +14,10 @@
 """ORM mappings for the pre-created elastic dashboard MySQL tables."""
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     Column,
-    Double,
     ForeignKey,
     Index,
     Integer,
@@ -50,12 +50,12 @@ class ElasticJob(Base):
     cluster = Column(identifier(), nullable=False)
     namespace = Column(identifier(), nullable=False)
     status = Column(String(16), nullable=False, server_default="unknown")
-    submitted_at = Column(Double)
-    completed_at = Column(Double)
-    lifecycle_observed_at = Column(Double)
-    platform_submitted_at = Column(Double)
-    platform_completed_at = Column(Double)
-    queue_seconds = Column(Double)
+    submitted_at = Column(BigInteger)
+    completed_at = Column(BigInteger)
+    lifecycle_observed_at = Column(BigInteger)
+    platform_submitted_at = Column(BigInteger)
+    platform_completed_at = Column(BigInteger)
+    queue_seconds = Column(BigInteger)
     resource_pool = Column(String(512))
     job_type = Column(String(512))
     platform_type = Column(String(512))
@@ -94,7 +94,7 @@ class ElasticEvent(Base):
         ForeignKey("jobs.uid", name="fk_elastic_event_job"),
         nullable=False,
     )
-    occurred_at = Column(Double, nullable=False)
+    occurred_at = Column(BigInteger, nullable=False)
     payload = Column(
         Text().with_variant(mysql.LONGTEXT(), "mysql"), nullable=False
     )
@@ -108,4 +108,11 @@ class ClusterBaseline(Base):
     )
     id = Column(String(64), primary_key=True)
     cluster = Column(identifier(), nullable=False)
+    baseline_name = Column(String(512))
+    baseline_type = Column(String(16))
+    resource_pool = Column(identifier())
+    period_start = Column(BigInteger)
+    period_end = Column(BigInteger)
+    metrics_snapshot = Column(JSON)
+    created_at = Column(BigInteger)
     payload = Column(Text().with_variant(mysql.LONGTEXT(), "mysql"), nullable=False)

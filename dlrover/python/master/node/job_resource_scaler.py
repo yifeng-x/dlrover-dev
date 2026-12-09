@@ -12,11 +12,12 @@
 # limitations under the License.
 
 import copy
+import os
 import threading
 import time
-import os
+import uuid
 from abc import ABCMeta, abstractmethod
-from typing import Dict
+from typing import Optional
 
 from dlrover.python.common.constants import (
     DistributionStrategy,
@@ -25,36 +26,42 @@ from dlrover.python.common.constants import (
     NodeStatus,
     NodeType,
     VerticalElasticPhaseType,
-    WorkerResourceScaleAction,
 )
 from dlrover.python.common.global_context import Context
+from dlrover.python.common.log import default_logger as logger
+from dlrover.python.common.node import NodeGroupResource
+from dlrover.python.common.vertical_elastic_phase import (
+    PhaseInfo,
+    PlanIdGenerator,
+    VerticalElasticPhase,
+)
+from dlrover.python.master.elastic_training.ucp.task_manager import (
+    UcpTaskManager,
+    UcpTaskStatus,
+)
 from dlrover.python.master.elasticity_policy import (
     VERTICAL_ACTIONS,
     validate_resource_plan,
 )
-from dlrover.python.common.log import default_logger as logger
-from dlrover.python.common.node import NodeResource, NodeGroupResource
 from dlrover.python.master.monitor.perf_monitor import PerfMonitor
-from dlrover.python.master.monitor.vertical_metrics import VerticalExecutionMetrics
-from dlrover.python.master.monitor.vertical_events import VerticalElasticEvents, resource_snapshot
-import uuid
-from dlrover.python.master.resource.benefit_log import BenefitLogger
-from dlrover.python.master.resource.benefit import BenefitGuard
-from dlrover.python.master.resource.exploration import Exploration, unpack
+from dlrover.python.master.monitor.vertical_events import (
+    VerticalElasticEvents,
+    resource_snapshot,
+)
+from dlrover.python.master.monitor.vertical_metrics import (
+    VerticalExecutionMetrics,
+)
 from dlrover.python.master.node.job_context import get_job_context
-from dlrover.python.master.node.ps import ParameterServerManager
 from dlrover.python.master.node.worker import WorkerManager
+from dlrover.python.master.resource.benefit import BenefitGuard
+from dlrover.python.master.resource.benefit_log import BenefitLogger
+from dlrover.python.master.resource.exploration import Exploration, unpack
 from dlrover.python.master.resource.job import (
     JobResource,
     JobResourceOptimizer,
 )
 from dlrover.python.master.resource.optimizer import ResourcePlan
 from dlrover.python.master.scaler.base_scaler import ScalePlan, Scaler
-from dlrover.python.common.vertical_elastic_phase import VerticalElasticPhase, PhaseMetadata, PlanIdGenerator
-from dlrover.python.master.elastic_training.ucp.task_manager import (
-    UcpTaskManager,
-    UcpTaskStatus,
-)
 
 _dlrover_context = Context.singleton_instance()
 
@@ -115,18 +122,18 @@ class JobResourceScaler(metaclass=ABCMeta):
         return self._suggested_stop
 
     @abstractmethod
-    def start_resource_scaling(self, scale_action: str):
+    def start_resource_scaling(self, scale_action: str) -> bool:
         """Start vertical elastic nodes of a job"""
         pass
 
     @abstractmethod
-    def execute_job_optimization_plan(self, plan: ResourcePlan):
+    def execute_job_optimization_plan(self, plan: ResourcePlan) -> Optional[ScalePlan]:
         """Scale nodes of a job by a ResourcePlan"""
         if plan and not plan.empty():
             logger.info(f"Execute job optimization plan: {plan.to_json()}.")
 
     @abstractmethod
-    def get_phase_info(self):
+    def get_phase_info(self) -> PhaseInfo:
         """Set the status of the job to start executing the optimization plan"""
         pass
 
@@ -225,13 +232,17 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
                                node.status != NodeStatus.RUNNING for node in selected):
             return {"status": "unknown_or_partial", "resources": None,
                     "generation": self._event_generation()}
-        snapshots = [resource_snapshot(NodeGroupResource(1, node.config_resource))
-                     for node in selected]
+
+        snapshots = [
+            resource_snapshot(NodeGroupResource(1, node.config_resource))
+            for node in selected
+        ]
         if any(snapshot != snapshots[0] for snapshot in snapshots):
             return {"status": "mixed", "resources": None,
                     "generation": self._event_generation()}
         resource = snapshots[0]
-        resource.update(workers=len(selected), total_gpus=len(selected) * resource["gpus_per_worker"])
+        if resource is not None:
+            resource.update(workers=len(selected), total_gpus=len(selected) * resource["gpus_per_worker"])
         return {"status": "observed", "resources": resource,
                 "generation": self._event_generation(), "basis": "dlrover_worker_state"}
 
@@ -241,7 +252,7 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
             return self._job_context.job_nodes()
         return self._job_context.job_nodes_by_type(node_type)
 
-    def start_resource_scaling(self, scale_action: str, trigger_source="unknown"):
+    def start_resource_scaling(self, scale_action: str, trigger_source="unknown") -> bool:
         """Accept one vertical request at a time without overwriting its action."""
         request_id = uuid.uuid4().hex
         def report(result, reason="none"):
@@ -381,10 +392,10 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
             if elapsed <= opt_interval:
                 logger.warning(f"The time elapsed since the last execution is too short; Manual scale switch is {manual_scale_switch}.")
                 if manual_scale_switch == "on":
-                    logger.warning(f"Continue manual scaling.")
+                    logger.warning("Continue manual scaling.")
                 else:
                     self.vertical_metrics.finish("skipped", "cooldown")
-                    logger.warning(f"Skip scaling.")
+                    logger.warning("Skip scaling.")
                     return
             
             logger.info(f"vertical elastic control params:\n"
@@ -501,7 +512,7 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
         self._param_tunning_ready_nodes = set()
         self._target_tunning_nodes = set()
         if self.exploration.active:
-            ckpt_wait_time = min(ckpt_wait_time, max(0, self.exploration.state["expires_at"] - self.exploration.clock()))
+            ckpt_wait_time = min(ckpt_wait_time, max(0, self.exploration.expires_at - self.exploration.clock()))
 
         # B. 设置垂直弹性阶段标识
         self.update_vertical_elastic_phase(
@@ -517,6 +528,7 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
             )
             return False
 
+        self.events.checkpoint(self._save_ckpt_step, self._save_ckpt_path, [])
         self._benefit_log.emit(
             "checkpoint_ready",
             plan_id=self.vertical_elastic_phase_manager.get_plan_id(),
@@ -525,12 +537,12 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
         # C. 执行计划
         try:
             if self.exploration.active:
-                if self._benefit_stop.is_set() or self.exploration.clock() >= self.exploration.state["expires_at"]:
+                if self._benefit_stop.is_set() or self.exploration.clock() >= self.exploration.expires_at:
                     return False
                 self.exploration.switching(self._save_ckpt_step, self._save_ckpt_path)
                 if (not self.exploration.authorize_mutation()
                         or self._benefit_stop.is_set()
-                        or self.exploration.clock() >= self.exploration.state["expires_at"]):
+                        or self.exploration.clock() >= self.exploration.expires_at):
                     self._fail_vertical_plan("exploration_authorization_denied", "Candidate resource change not authorized")
                     return False
             
@@ -543,6 +555,7 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
             self._replacement_started = True
             self._wait_for_replacement_exits()
             self.execute_job_optimization_plan(plan)
+            self.events.replacement_targets(self._target_tunning_nodes)
             self._benefit_log.emit(
                 "replacement_submitted",
                 plan_id=self.vertical_elastic_phase_manager.get_plan_id(),
@@ -550,7 +563,7 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
             )
 
             if self.exploration.active:
-                ckpt_wait_time = min(ckpt_wait_time, max(0, self.exploration.state["expires_at"] - self.exploration.clock()))
+                ckpt_wait_time = min(ckpt_wait_time, max(0, self.exploration.expires_at - self.exploration.clock()))
 
             if not self._wait_for_param_tunning_ready(
                 ckpt_wait_time, ckpt_check_sec, log_step
@@ -566,12 +579,6 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
                 VerticalElasticPhaseType.COMPLETED,
             )
             self.vertical_elastic_phase_manager.complete(success=True)
-            
-            self.events.checkpoint(
-                self._save_ckpt_step, 
-                self._save_ckpt_path,
-                self._target_tunning_nodes
-            )
             
             self.vertical_metrics.finish("completed")
             self.vertical_metrics.await_recovery(
@@ -598,12 +605,17 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
                 self.events.exploration_decided(trial.state, action)
                 trial.report_result()
                 if action in ("ACCEPTED", "RETAINED"):
-                    current = unpack(trial.state["target"])
+                    state = trial.state
+                    if state is None:
+                        logger.error("Missing state for completed exploration")
+                        return False
+
+                    current = unpack(state["target"])
                     self._job_resource.node_group_resources[NodeType.WORKER] = current
                     self._sync_optimizer_current_worker_resource(current)
                     return True
                 return False
-            remaining = max(0, trial.state["expires_at"] - trial.clock())
+            remaining = max(0, trial.expires_at - trial.clock())
             self._benefit_stop.wait(min(trial.poll, remaining))
         # Keep durable observation state for another Master; no further mutation.
         return False
@@ -616,29 +628,17 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
             self.exploration.leave()
             self._scaling_lock.release()
             return
-        self.vertical_metrics.inflight.set(1)
-        _dlrover_context.enable_elastic_resource = True
 
-        state = self.exploration.state
-        self.events.start(
-            state["id"],
-            "unknown",
-            trigger_source="master_recovery", 
-            root_plan_id=state["id"],
-            parent_plan_id=None,
-            resumed=True, 
-            exploring=True,
-        )
-        self.events.resources(
-            unpack(state["original"]),
-            unpack(state["target"])
-        )
-        self.events.checkpoint(
-            state.get("checkpoint_step"), 
-            state.get("checkpoint_path"), 
-            []
-        )
-        
+        def release_recovery():
+            try:
+                self.vertical_metrics.inflight.set(0)
+            finally:
+                _dlrover_context.enable_elastic_resource = False
+                try:
+                    self.exploration.leave()
+                finally:
+                    self._scaling_lock.release()
+
         def observe():
             try:
                 self._observe_exploration()
@@ -646,23 +646,43 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
                 logger.exception("Exploration recovery failed; journal remains fenced")
                 self.events.phase("observation_interrupted")
             finally:
-                state = self.exploration.state
-                if state and state["status"] in ("FAILED", "INCONCLUSIVE"):
-                    self.events.exploration_decided(state, state["status"])
-                    if not state.get("reported", False):
-                        self.exploration.report_result()
+                try:
+                    state = self.exploration.state
+                    if state and state["status"] in ("FAILED", "INCONCLUSIVE"):
+                        self.events.exploration_decided(state, state["status"])
+                        if not state.get("reported", False):
+                            self.exploration.report_result()
+                finally:
+                    release_recovery()
 
-                self.vertical_metrics.inflight.set(0)
-                _dlrover_context.enable_elastic_resource = False
-                self.exploration.leave()
-                self._scaling_lock.release()
         try:
-            threading.Thread(target=observe, name="vertical-exploration-recovery", daemon=True).start()
+            self.vertical_metrics.inflight.set(1)
+            _dlrover_context.enable_elastic_resource = True
+
+            state = self.exploration.state
+            self.events.start(
+                state["id"],
+                "unknown",
+                trigger_source="master_recovery",
+                root_plan_id=state["id"],
+                parent_plan_id=None,
+                resumed=True,
+                exploring=True,
+            )
+            self.events.resources(
+                unpack(state["original"]),
+                unpack(state["target"])
+            )
+            self.events.checkpoint(
+                state.get("checkpoint_step"),
+                state.get("checkpoint_path"),
+                []
+            )
+            threading.Thread(
+                target=observe, name="vertical-exploration-recovery", daemon=True
+            ).start()
         except Exception:
-            self.vertical_metrics.inflight.set(0)
-            _dlrover_context.enable_elastic_resource = False
-            self.exploration.leave()
-            self._scaling_lock.release()
+            release_recovery()
             raise
 
     def stop(self):
@@ -857,7 +877,7 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
     def _get_alive_worker_num(self):
         worker_num = 0
         workers = self.get_job_nodes(NodeType.WORKER)
-        for _, worker in workers.items():
+        for worker in workers.values():
             if worker.status in [
                 NodeStatus.RUNNING,
                 NodeStatus.PENDING,
@@ -881,7 +901,7 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
             return group.node_resource.gpu_num
         return 0
 
-    def execute_job_optimization_plan(self, plan: ResourcePlan):
+    def execute_job_optimization_plan(self, plan: ResourcePlan) -> ScalePlan:
         """Execute the optimization plan of the training job.
         The plan may adjust the number of PS and workers or
         adjust the cpu and memory of nodes.
@@ -914,7 +934,7 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
                     group.node_resource.gpu_type,
                     group.node_resource.gpu_num,
                 )
-                group = self._job_resource.get_node_group_resource(node_type)
+                group = self._job_resource.node_group_resources[node_type]
                 self._perf_monitor.set_target_worker_num(group.count)
                 if _dlrover_context.enable_elastic_resource:
                     worker_plan = self.get_worker_plan_with_vertical_elastic(group)
@@ -935,7 +955,7 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
         ):
             self.vertical_elastic_phase_manager.fail(message)
     
-    def get_phase_info(self):
+    def get_phase_info(self) -> PhaseInfo:
         return self.vertical_elastic_phase_manager.get()
     
     def set_save_ckpt_status_by_vertical_elastic(
@@ -1083,11 +1103,7 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
         }
 
         self.vertical_metrics.track_replacement_workers(self._target_tunning_nodes)
-        self.events.checkpoint(
-            self._save_ckpt_step, 
-            self._save_ckpt_path,
-            self._target_tunning_nodes
-        )
+        self.events.replacement_targets(self._target_tunning_nodes)
         self.vertical_metrics.set_workers(
             self._target_tunning_nodes, 
             self._param_tunning_ready_nodes
@@ -1097,7 +1113,7 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
         return worker_plan
 
     def _sync_optimizer_current_worker_resource(
-        self, worker_resource: NodeGroupResource
+        self, worker_resource: Optional[NodeGroupResource]
     ):
         sync_func = getattr(
             self._job_optimizer, "update_current_worker_resource", None
@@ -1120,7 +1136,7 @@ class AllreduceTrainingResourceScaler(JobResourceScaler):
 
     def _get_replaceable_workers(self):
         workers = []
-        for worker in self.get_job_nodes(NodeType.WORKER).values():
+        for worker in self._job_context.job_nodes_by_type(NodeType.WORKER).values():
             if not worker.is_released and worker.status in [
                 NodeStatus.RUNNING,
                 NodeStatus.PENDING,

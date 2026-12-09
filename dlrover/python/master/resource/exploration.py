@@ -126,6 +126,11 @@ class Exploration:
             self.valid = False
         self.active = False
 
+    @property
+    def expires_at(self):
+        assert self.state is not None
+        return self.state["expires_at"]
+
     def startup_fence(self):
         """Return (block_initial_launch, require_manual_reconciliation)."""
         if self.store is None:

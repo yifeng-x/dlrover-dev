@@ -344,6 +344,11 @@ class VerticalElasticEvents:
             )
             self._emit(self.context, "checkpoint_ready")
 
+    @best_effort
+    def replacement_targets(self, targets):
+        if self.context is not None:
+            self.context["target_node_ids"] = sorted(targets)
+
     def _observe(self, context):
         if self.observation_provider:
             try:

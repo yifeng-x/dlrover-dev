@@ -12,6 +12,7 @@ import os
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
+from typing import Callable, Mapping, Optional
 from urllib.parse import urlparse
 
 import requests
@@ -221,7 +222,7 @@ class BenefitGuard:
         self.post = post or requests.post
         self.generation_provider = generation_provider
         self.training_context_provider = training_context_provider
-        self.recovery_provider = None
+        self.recovery_provider: Optional[Callable[[], Mapping[str, object]]] = None
         self.training_metrics = (
             SwanLabTrainingMetrics(env, post=self.post)
             if (env.get("DLROVER_SWANLAB_HTTP_URL")

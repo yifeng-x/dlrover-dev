@@ -14,15 +14,16 @@
 """MySQL event ledger using a shared engine and isolated transactions."""
 
 import json
+import time
 from contextlib import contextmanager
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from .db import Database
 from .models import Base, ClusterBaseline, ElasticEvent, ElasticJob
-from .store import StoreUnavailable, event_values, lifecycle_values, job_metadata, text
+from .store import advances_lifecycle, StoreUnavailable, event_values, lifecycle_values, job_metadata, ordered_events, platform_times, seconds, text
 
 
 def identity(value, name):
@@ -124,7 +125,9 @@ class MySQLEventStore:
             if previous is not None:
                 if observed < previous:
                     return False
-                if observed == previous:
+                if old.status in ("completed", "failed", "cancelled") and status == "running":
+                    return False
+                if observed == previous and not advances_lifecycle(old.status, status):
                     if (status, submitted, completed) != (
                         old.status,
                         old.submitted_at,
@@ -134,8 +137,6 @@ class MySQLEventStore:
                     for key, value in job_metadata(job).items():
                         setattr(old, key, value)
                     return False
-            if old.status in ("completed", "failed", "cancelled") and status == "running":
-                return False
             for key, value in job_metadata(job).items():
                 setattr(old, key, value)
             old.status = status
@@ -150,7 +151,7 @@ class MySQLEventStore:
                 session.connection().exec_driver_sql(
                     "UPDATE jobs SET job_type='ElasticJob', platform_submitted_at=%s, platform_completed_at=%s, "
                     "queue_seconds=%s, resource_pool=COALESCE(%s,resource_pool) WHERE uid=%s",
-                    updates,
+                    [platform_times(*row) for row in updates],
                 )
 
     def jobs(self, **filters):
@@ -178,22 +179,24 @@ class MySQLEventStore:
                 raise ValueError(
                     "Job exceeds 10000 events; pagination is required"
                 )
-            return job.to_dict(), [json.loads(payload) for payload in payloads]
+            return job.to_dict(), ordered_events(payloads)
 
     def save_baseline(self, snapshot):
         with self.connect() as session:
             statement = insert(ClusterBaseline).values(id=snapshot["id"], cluster=snapshot["cluster"],
-                                                       payload=json.dumps(snapshot))
+                                                       baseline_name=snapshot["name"], baseline_type=snapshot["kind"],
+                                                       resource_pool=snapshot["resource_pool"], period_start=seconds(snapshot.get("start")),
+                                                       period_end=seconds(snapshot.get("end")), metrics_snapshot=snapshot["metrics"],
+                                                       created_at=int(time.time()), payload=json.dumps(snapshot))
             session.execute(statement.on_duplicate_key_update(id=ClusterBaseline.id))
             return json.loads(session.get(ClusterBaseline, snapshot["id"]).payload)
 
     def baselines(self, cluster, kind=None, resource_pool=None):
         query = select(ClusterBaseline.payload).where(ClusterBaseline.cluster == cluster)
-        for field, value in (("kind", kind), ("resource_pool", resource_pool)):
-            if value is not None:
-                query = query.where(func.json_unquote(
-                    func.json_extract(ClusterBaseline.payload, "$." + field)
-                ) == value)
+        if kind is not None:
+            query = query.where(ClusterBaseline.baseline_type == kind)
+        if resource_pool:
+            query = query.where(ClusterBaseline.resource_pool == resource_pool)
         with self.connect() as session:
             return [json.loads(payload) for payload in session.scalars(query)]
 

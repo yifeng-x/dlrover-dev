@@ -147,6 +147,10 @@ def test_real_scaler_emits_evaluation_control_and_recovery(scaler):
          patch.object(scaler, "execute_job_optimization_plan", side_effect=execute):
         scaler._scaling_lock.acquire()
         scaler._run_resource_scaling()
+    observed = [(e["event_type"], e.get("phase")) for e in messages]
+    checkpoints = [i for i, (kind, _) in enumerate(observed) if kind == "checkpoint_ready"]
+    assert len(checkpoints) == 1
+    assert observed.index(("phase_changed", "save_checkpoint")) < checkpoints[0] < observed.index(("phase_changed", "replacing_workers"))
     assert messages[-1]["event_type"] == "control_completed"
     assert messages[-1]["resources"]["actual_after"]["total_gpus"] == 8
     evaluated = next(e for e in messages if e["event_type"] == "evaluated")

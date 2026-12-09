@@ -29,6 +29,10 @@ def timestamp(value):
 
 def finished_tasks(cluster, pool, start, end):
     url = os.getenv("DLROVER_LOW_CODE_FINISHED_TASK_URL", "")
+    if os.getenv("DLROVER_LOW_CODE_MOCK", "").strip().lower() == "true":
+        url = os.getenv("DLROVER_LOW_CODE_MOCK_URL",
+                        "http://127.0.0.1:8080/api/metrics-manage/v1/finished-task-list")
+        logger.info("Using mock low-code finished tasks cluster=%r pool=%r", cluster, pool)
     try:
         endpoint = urlsplit(url)
         valid_endpoint = endpoint.scheme in ("http", "https") and bool(endpoint.hostname)
@@ -73,8 +77,8 @@ def finished_tasks(cluster, pool, start, end):
                 last_queue_at=timestamp(item.get("lastQueueTime")),
                 queue_seconds=wait if finite(wait) and wait >= 0 else None,
                 schedule_type=item.get("scheduleType"), namespace="")
-        logger.debug("Low-code finished tasks cluster=%r pool=%r start=%s end=%s received=%d selected=%d",
-                     cluster, pool, start, end, len(body["body"]), len(tasks))
+        logger.info("Low-code finished tasks cluster=%r pool=%r start=%s end=%s received=%d selected=%d",
+                    cluster, pool, start, end, len(body["body"]), len(tasks))
         return list(tasks.values())
     except (OSError, ValueError) as exc:
         logger.warning("Low-code finished tasks query failed cluster=%r pool=%r start=%s end=%s error=%s status=%s",

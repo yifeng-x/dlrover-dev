@@ -555,3 +555,67 @@ def test_manual_mock_evaluation_and_recovery_timing(store, monkeypatch):
     store.append(event("progress", 227, "training_recovered"))
     item = service.dashboard("uid-1")["events"][0]
     assert (item["recovery_status"], item["interruption_seconds"]) == ("recovered", 116)
+
+def test_legacy_checkpoint_reports_follow_causal_order():
+    from dlrover.dashboard.elastic.aggregate import aggregate_plan
+
+    records = [dict(event_type=kind, phase=phase, occurred_at=i, execution_status="completed")
+               for i, (kind, phase) in enumerate([
+                   ("phase_changed", "save_checkpoint"), ("phase_changed", "replacing_workers"),
+                   ("phase_changed", "tune_param"), ("checkpoint_ready", None),
+                   ("phase_changed", "rendezvous_ready"), ("checkpoint_ready", None),
+                   ("control_completed", None), ("workers_restarted", None), ("finished", None),
+               ])]
+    plan, _, _ = aggregate_plan("test", records)
+    assert [stage["name"] for stage in plan["stages"]] == [
+        "开始保存 checkpoint", "checkpoint 完成", "开始替换 Worker", "开始调整训练参数",
+        "等待训练进程就绪", "控制执行完成", "替换训练进程已启动", "完成"]
+    assert plan["stages"][1]["reported_at"] == 3
+    assert plan["ended_at"] == 8
+
+
+def test_lifecycle_seconds_allow_completion_in_same_second(tmp_path):
+    store = EventStore(tmp_path / "jobs.db")
+    job = dict(job_uid="short", submitted_at=9, status="running", lifecycle_observed_at=10.1)
+    assert store.register(job)
+    assert store.register(dict(job, status="completed", completed_at=10.7, lifecycle_observed_at=10.9))
+    assert not store.register(job)
+    row = store.jobs()[0]
+    assert row["completed_at"] == row["lifecycle_observed_at"] == 10
+
+
+def test_integer_second_storage_and_legacy_upgrade(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "seconds.db"
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE jobs(uid TEXT PRIMARY KEY, name TEXT NOT NULL, cluster TEXT NOT NULL,
+                namespace TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unknown',
+                submitted_at REAL, completed_at REAL, lifecycle_observed_at REAL);
+            CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
+                job_uid TEXT NOT NULL REFERENCES jobs(uid), occurred_at REAL NOT NULL, payload TEXT NOT NULL);
+            CREATE TABLE cluster_baselines(id TEXT PRIMARY KEY, cluster TEXT NOT NULL,
+                period_start REAL, period_end REAL, payload TEXT NOT NULL);
+            INSERT INTO jobs VALUES('legacy','old','c','ns','completed',10.9,20.99,21.5);
+            INSERT INTO events(event_id,job_uid,occurred_at,payload) VALUES('old','legacy',11.8,'{"occurred_at":11.8}');
+            INSERT INTO cluster_baselines VALUES('old','c',10.9,20.8,'{}');
+        """)
+    store = EventStore(path)
+    store.register(dict(JOB, submitted_at=10.99, completed_at=20.9, lifecycle_observed_at=21.8, status="completed"))
+    store.update_platform_tasks([(5.99, 20.99, 3.9, "pool", JOB["job_uid"])])
+    late, early = event("late", 19.99), event("early", 19.01)
+    for record in (late, early):
+        assert store.append(record)
+        assert not store.append(record)
+    assert store.read(JOB["job_uid"])[1] == [early, late]
+    with EventStore(path).connect() as db:
+        rows = db.execute("SELECT submitted_at,completed_at,lifecycle_observed_at FROM jobs").fetchall()
+        assert [tuple(r) for r in rows] == [(10, 20, 21)] * 2
+        assert all(type(v) is int for r in rows for v in r)
+        row = db.execute("SELECT platform_submitted_at,platform_completed_at,queue_seconds FROM jobs WHERE uid=?",
+                         (JOB["job_uid"],)).fetchone()
+        assert tuple(row) == (5, 20, 3)
+        assert [r[0] for r in db.execute("SELECT occurred_at FROM events ORDER BY seq")] == [11, 19, 19]
+        assert tuple(db.execute("SELECT period_start,period_end FROM cluster_baselines").fetchone()) == (10, 20)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []

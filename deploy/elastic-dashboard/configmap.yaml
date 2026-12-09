@@ -14,6 +14,7 @@ data:
   DLROVER_MYSQL_USER: REPLACE_WITH_DATABASE_USER
   DLROVER_MYSQL_PASSWORD: REPLACE_WITH_DATABASE_PASSWORD
   # For a real-job test with mocked platform data, see README.md (真实 ElasticJob).
+  # DLROVER_LOW_CODE_MOCK: "true"
   # DLROVER_LOW_CODE_MOCK_BASELINE_START: "2026-11-25 09:00:00"
   # DLROVER_LOW_CODE_MOCK_POOL: "A100 训练池"
   # Set to the full low-code finished task endpoint before deployment.
