@@ -197,6 +197,18 @@ function useActivity(mode:Mode, ids:string[],start:number,end:number){
   return result;
 }
 
+const gpuTip = {
+  指标数据来源: <>Prometheus <code>npu_chip_info_hbm_utilization</code> 指标。</>,
+  计算方式: <>a. 每张芯片求平均值（按 instance + id 分组，避免多机 id 冲突）。<br/>b. 对各芯片均值再求平均，得到全集群平均值。</>,
+};
+
+function MetricTip({title, sections}: {title:string; sections:Record<string, ReactNode>}) {
+  return <FormulaTip label={'查看'+title+'说明'}>
+    {Object.entries(sections).map(([label, content])=>
+      <span key={label}><b>{label}</b>{content}</span>)}
+  </FormulaTip>;
+}
+
 function GpuTrend({baselineLabel,current,baseline,start,end,real}:{baselineLabel:string;real?:{mockLabel:string;current:(number|null)[];baseline:(number|null)[]};current:number|null;baseline:number|null;start:number;end:number}){
   const duration=end-start;
   const panelRef=useRef<HTMLElement>(null);
@@ -239,8 +251,8 @@ function GpuTrend({baselineLabel,current,baseline,start,end,real}:{baselineLabel
   const tickIntervals=Math.max(1,Math.min(divisions,Math.floor(plotWidth/spacing)));
   const labelY=angled ? 147+labelWidth*0.25 : 151;
   const tipWidth=172;
-  return <section ref={panelRef} className="panel"><h2>GPU 使用率趋势 {real?.mockLabel&&<small className="badge blue">{real.mockLabel}</small>}</h2><div className="comparison-key"><i/>{baselineLabel} <i/>当前周期</div>{points.every(p=>p.current===null&&p.baseline===null)?<p className="trend-empty">当前周期暂无 GPU 使用率采样</p>:
-    <svg viewBox={`0 0 675 ${angled ? Math.ceil(labelY+labelWidth*0.25+12) : 162}`} role="img" aria-label="GPU 使用率，按周期内经过时间对齐">
+  return <section ref={panelRef} className="panel"><h2 className="gpu-trend-title">GPU 平均使用率趋势<MetricTip title="GPU 平均使用率趋势" sections={gpuTip}/> {real?.mockLabel&&<small className="badge blue">{real.mockLabel}</small>}</h2><div className="comparison-key"><i/>{baselineLabel} <i/>当前周期</div>{points.every(p=>p.current===null&&p.baseline===null)?<p className="trend-empty">当前周期暂无 GPU 平均使用率采样</p>:
+    <svg viewBox={`0 0 675 ${angled ? Math.ceil(labelY+labelWidth*0.25+12) : 162}`} role="img" aria-label="GPU 平均使用率，按周期内经过时间对齐">
       {[0,25,50,75,100].map(n=><g key={n}><text x="42" y={136-n*1.12} textAnchor="end">{n}%</text><path d={`M50 ${132-n*1.12}h600`} stroke="#e3e8ee"/></g>)}
       {(['baseline','current'] as const).map(key=><g key={key}>
         <path d={curve(key)} stroke={key==='current'?'#176afa':'#9ca3af'} fill="none" strokeWidth={key==='current'?3:2}/>
@@ -289,17 +301,13 @@ function comparisonTone(delta:number|null, lower?:boolean){
 }
 
 function OverviewMetric({title,tip,icon:Icon,before,current,delta=null,deltaUnit="%",lower,children}:{
-  title:string; tip:{meaning:string; formula:string; purpose:string}; icon:LucideIcon; before?:string; current:string; deltaUnit?:string;
+  title:string; tip:Record<string, ReactNode>; icon:LucideIcon; before?:string; current:string; deltaUnit?:string;
   delta?:number|null; lower?:boolean; children?:ReactNode;
 }){
   const Trend=delta===null||delta===0?Minus:delta>0?TrendingUp:TrendingDown;
   const tone=comparisonTone(delta,lower);
   return <section className="panel overview-metric">
-    <h2>{title}<FormulaTip label={'查看'+title+'说明'}>
-      <span><b>指标含义</b>{tip.meaning}</span>
-      <span><b>计算公式</b>{tip.formula}</span>
-      <span><b>作用</b>{tip.purpose}</span>
-    </FormulaTip>
+    <h2>{title}<MetricTip title={title} sections={tip}/>
       <span className="overview-metric-icon"><Icon size={18} aria-hidden="true"/></span>
     </h2>
     <div className="overview-metric-body">
@@ -423,31 +431,27 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
     <button className="primary" aria-haspopup="dialog" disabled={!cluster} onClick={()=>setOpen(true)}>创建基线</button></section>
     <div className="overview-cards">
       <OverviewMetric title="平均 JCT" icon={Clock3} tip={{
-        meaning:'所选周期内完成且有有效时间记录的任务，从提交到完成的平均时长。',
-        formula:'平均 JCT = 各有效样本的（完成时间 − 提交时间）之和 ÷ 有效样本数。较基线变化率 =（当前值 − 基线值）÷ 基线值 × 100%。',
-        purpose:'判断任务平均完成得是否更快。比较时可结合卡片下方的有效样本数。',
+        指标含义:'所选周期内完成且有有效时间记录的任务，从提交到完成的平均时长。',
+        计算公式:'平均 JCT = 各有效样本的（完成时间 − 提交时间）之和 ÷ 有效样本数。较基线变化率 =（当前值 − 基线值）÷ 基线值 × 100%。',
+        作用:'判断任务平均完成得是否更快。比较时可结合卡片下方的有效样本数。',
       }}
         before={minutes(base?.mean_seconds)} current={minutes(mean)} delta={delta} lower>
         <small>有效样本　当前 {demo?samples.length:remote?.metrics.measured_jobs??'—'}/{demo?rows.length:remote?.metrics.total_jobs??'—'} · 基线 {base?base.measured_jobs+'/'+base.total_jobs:'—'}</small>
       </OverviewMetric>
-      <OverviewMetric title="GPU 平均使用率" icon={Cpu} tip={{
-        meaning:'所选集群和资源池在统计周期内的 GPU 平均繁忙程度。',
-        formula:'等间隔采样时，平均使用率 = 各 GPU 有效使用率样本之和 ÷ 有效样本数。当前值减去基线值，差值以百分点计。',
-        purpose:'观察 GPU 空闲情况。结合平均 JCT，可以判断利用率提高时任务是否也更快完成。',
-      }}
+      <OverviewMetric title="GPU 平均使用率" icon={Cpu} tip={gpuTip}
         before={base?.gpu_utilization==null?'—':base.gpu_utilization+'%'} current={gpu==null?'—':gpu+'%'} deltaUnit=" 个百分点" delta={gpu!=null&&base?.gpu_utilization!=null?gpu-base.gpu_utilization:null} lower={false}>
         {remote?.metrics.gpu_source==='mock'&&<small>GPU 数据来源：模拟接口</small>}
       </OverviewMetric>
       <OverviewMetric title="排队时长 P50" icon={Timer} tip={{
-        meaning:'有有效排队记录的任务中，约一半任务的等待时间不超过该值。',
-        formula:'单任务排队时长取平台累计排队秒数。P50 取有效时长的中位数，与基线的差值以分钟计。',
-        purpose:'判断典型任务能否更快开始运行。结合当前排队任务数，可观察积压情况。',
+        指标含义:'有有效排队记录的任务中，约一半任务的等待时间不超过该值。',
+        计算公式:'单任务排队时长取平台累计排队秒数。P50 取有效时长的中位数，与基线的差值以分钟计。',
+        作用:'判断典型任务能否更快开始运行。结合当前排队任务数，可观察积压情况。',
       }}
         before={minutes(base?.queue_p50_seconds)} current={minutes(queue)} deltaUnit=" 分钟" delta={queue!=null&&base?.queue_p50_seconds!=null?(queue-base.queue_p50_seconds)/60:null} lower/>
       <OverviewMetric title="有效弹性总次数" icon={Layers} tip={{
-        meaning:'所选集群和资源池在周期内发生、执行完成且调整前收益评估通过或探索评估已采纳的 DLRover 弹性事件。',
-        formula:'总次数 = 各任务的有效调整次数之和。一次调整的多个阶段合计 1 次。例如，同一任务先扩容、后缩容，两次调整均有效时计 2 次。记录不完整时只计已确认事件，无法确认时显示「—」。',
-        purpose:'了解有效调整的频次，并通过「查看有效任务」定位发生调整的任务。',
+        指标含义:'所选集群和资源池在周期内发生、执行完成且调整前收益评估通过或探索评估已采纳的 DLRover 弹性事件。',
+        计算公式:'总次数 = 各任务的有效调整次数之和。一次调整的多个阶段合计 1 次。例如，同一任务先扩容、后缩容，两次调整均有效时计 2 次。记录不完整时只计已确认事件，无法确认时显示「—」。',
+        作用:'了解有效调整的频次，并通过「查看有效任务」定位发生调整的任务。',
       }}
         current={!demo?(remote?.metrics.effective_events==null?'—':remote.metrics.effective_events+' 次'):activityLoading||loadingJobs||jobsFailed||(partial&&effective===0)?'—':effective+' 次'}>
         <button className="row-link" onClick={()=>{setDetail(true);setFilter('effective');document.getElementById('overview-tasks')?.scrollIntoView({block:'nearest'});}}>查看有效任务 →</button>

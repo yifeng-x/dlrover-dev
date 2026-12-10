@@ -19,8 +19,6 @@ data:
   # DLROVER_LOW_CODE_MOCK_POOL: "A100 训练池"
   # Set to the full low-code finished task endpoint before deployment.
   DLROVER_LOW_CODE_FINISHED_TASK_URL: ""
-  # Period GPU metrics provider (built-in mock until a real service is available).
-  DLROVER_GPU_UTILIZATION_URL: "http://127.0.0.1:8080/api/v1/elastic/mock/gpu-utilization"
-  # Required for task-level GPU history; use your Prometheus service address.
+  # Used for cluster utilization and task-level GPU history.
   DLROVER_PROMETHEUS_URL: http://prometheus.monitoring.svc.cluster.local:9090
   # DLROVER_MYSQL_SSL_CA: /etc/mysql-ca/ca.crt

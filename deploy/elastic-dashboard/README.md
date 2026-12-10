@@ -158,7 +158,7 @@ DLROVER_LOW_CODE_MOCK_POOL: "A100 训练池"
   ElasticJob 返回完成记录，使用平台任务 ID 或作业 UID、实际起止时间和资源池。
   资源池缺失时使用示例配置的池，排队数据缺失时模拟 30 秒（最多为作业耗时）。
   尚未同步到池的作业可先用「全部资源池」查看。等待 GPU 总数仍显示缺失。
-- 集群 GPU 使用率使用部署配置的 mock URL 或留空使用内置数据。
+- 集群 GPU 使用率通过 `DLROVER_PROMETHEUS_URL` 查询 npu-exporter 上报的 `npu_chip_info_hbm_utilization`。
   任务页的实际 GPU 数仍依赖 `DLROVER_PROMETHEUS_URL` 和 Master 指标抓取。
   在 Master 使用 `DLROVER_SWANLAB_MOCK=true`、`DLROVER_SWANLAB_MOCK_FILE`
   和指向候选性能 fixture 的 `DLROVER_BENEFIT_HTTP_URL` 执行真实调整。

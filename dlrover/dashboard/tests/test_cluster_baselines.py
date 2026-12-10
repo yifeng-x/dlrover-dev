@@ -335,3 +335,32 @@ def test_upgrade_existing_baseline_columns(tmp_path):
         assert row["baseline_type"] == "disabled" and row["baseline_name"] == "saved"
         assert json.loads(row["metrics_snapshot"]) == snapshot["metrics"]
         assert row["created_at"] is None
+
+
+def test_overview_prometheus_utilization_window(tmp_path, monkeypatch, platform):
+    from io import BytesIO
+    from urllib.parse import parse_qs, urlsplit
+
+    from dlrover.dashboard.elastic.overview import period_metrics
+    from dlrover.dashboard.elastic.prometheus import PrometheusBenefits
+
+    def query_range(request, timeout):
+        url = urlsplit(request.full_url)
+        assert url.path == "/api/v1/query_range"
+        assert parse_qs(url.query) == {
+            "query": ["avg( avg by (instance, id) (npu_chip_info_hbm_utilization) )"],
+            "start": ["100"], "end": ["104"], "step": ["1.0"],
+        }
+        samples = [[100, "55"], [102, "0"], [103, "NaN"], [104, "100"]]
+        body = dict(status="success", data=dict(
+            resultType="matrix", result=[dict(metric={}, values=samples)]))
+        return BytesIO(json.dumps(body).encode())
+
+    monkeypatch.setattr("dlrover.dashboard.elastic.prometheus.urlopen", query_range)
+    service = DashboardService(EventStore(tmp_path / "events.db"),
+                               PrometheusBenefits("http://prometheus"))
+    metrics = period_metrics(service, "c", "", 100, 104, 104)["metrics"]
+    assert metrics["gpu_source"] == "prometheus"
+    assert metrics["gpu_series"] == [55, None, 0, None]
+    assert metrics["gpu_utilization"] == 27.5
+    assert metrics["gpu_coverage"] == 50

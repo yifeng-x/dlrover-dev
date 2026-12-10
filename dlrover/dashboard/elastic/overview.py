@@ -29,7 +29,15 @@ def mock_gpu_metrics(cluster, pool, start, end):
                 gpu_utilization=round(sum(series)/len(series), 2))
 
 
-def gpu_metrics(cluster, pool, start, end):
+def gpu_metrics(cluster, pool, start, end, prometheus=None):
+    if prometheus is not None:
+        try:
+            return prometheus.cluster_gpu_utilization(start, end)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("Prometheus utilization query failed start=%s end=%s error=%s",
+                           start, end, type(exc).__name__)
+            raise GPUUnavailable("Prometheus utilization query failed") from exc
+
     url = os.getenv("DLROVER_GPU_UTILIZATION_URL", "").strip()
     if not url:
         return mock_gpu_metrics(cluster, pool, start, end)
@@ -163,7 +171,7 @@ def period_metrics(service, cluster, pool, start, end, cutoff):
         "total_jobs", "measured_jobs", "mean_seconds", "p50_seconds", "p95_seconds"
     )}
     waits = [t["queue_seconds"] for t in tasks if t["queue_seconds"] is not None]
-    metrics.update(gpu_metrics(cluster, pool, start, end))
+    metrics.update(gpu_metrics(cluster, pool, start, end, service.prometheus))
     metrics.update(queue_source="low_code", queue_p50_seconds=median(waits) if waits else None,
                    queue=dict(jobs=sum(w > 0 for w in waits) if len(waits)==len(tasks) else None,
                               waitMinutes=round(sum(waits)/60, 2) if len(waits)==len(tasks) else None, gpus=None),

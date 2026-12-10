@@ -14,6 +14,7 @@
 """Optional instant-query fallback; durable event evaluations take precedence."""
 
 import json
+import math
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
@@ -137,8 +138,6 @@ class PrometheusBenefits:
 
     def gpu_history(self, job, start, end):
         """Bound chart resolution while retaining freshness checks per point."""
-        import math
-
         if start > end:
             return []
         labels = {k: job[k] for k in ("cluster", "namespace")}
@@ -160,6 +159,39 @@ class PrometheusBenefits:
             end=end,
             step=step,
         )
+        return self.parse_gpu(self._query_range(params), labels, start, end, step)
+
+    def cluster_gpu_utilization(self, start, end):
+        """Evaluate the per-device average on an evenly spaced [start, end) grid."""
+        start_ms = round(start * 1000)
+        duration_ms = max(1, round(end * 1000) - start_ms)
+        step_ms = max(1000, math.ceil(duration_ms / 240))
+        count = math.ceil(duration_ms / step_ms)
+        body = self._query_range(dict(
+            query="avg( avg by (instance, id) (npu_chip_info_hbm_utilization) )",
+            start=start, end=end, step=step_ms / 1000,
+        ))
+        data = body["data"]
+        if body["status"] != "success" or data["resultType"] != "matrix":
+            raise ValueError("Invalid utilization range response")
+        result = data["result"]
+        if not isinstance(result, list) or len(result) > 1:
+            raise ValueError("Expected a single cluster utilization series")
+        series = [None] * count
+        samples = result[0]["values"] if result else []
+        for timestamp, raw in samples:
+            index, remainder = divmod(round(float(timestamp) * 1000) - start_ms, step_ms)
+            value = float(raw)
+            if not remainder and 0 <= index < count and 0 <= value <= 100:
+                series[index] = value
+        valid = [value for value in series if value is not None]
+        return dict(
+            gpu_source="prometheus", gpu_series=series,
+            gpu_utilization=round(sum(valid) / len(valid), 2) if valid else None,
+            gpu_coverage=round(100 * len(valid) / count, 2),
+        )
+
+    def _query_range(self, params):
         headers = {"Accept": "application/json"}
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
@@ -172,7 +204,7 @@ class PrometheusBenefits:
             body = response.read(limit + 1)
         if len(body) > limit:
             raise ValueError("Prometheus response too large")
-        return self.parse_gpu(json.loads(body), labels, start, end, step)
+        return json.loads(body)
 
     @staticmethod
     def parse_gpu(body, expected, start, end, step):

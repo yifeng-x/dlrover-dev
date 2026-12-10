@@ -94,6 +94,6 @@ MySQL 仅保存弹性事件、事件中的资源快照和任务生命周期/JCT�
 在服务端配置 `DLROVER_LOW_CODE_FINISHED_TASK_URL=http://<平台地址>/api/metrics-manage/v1/finished-task-list`。服务通过 GET 传入 `cluster`、`resource_pool`、`startDate` 和 `endDate`，时间按北京时间格式化为 `YYYY-MM-DD HH:mm:ss`。低开平台的 `scheduleType` 决定任务类型：弹性调度对应 `ElasticJob`，普通调度对应 `Common`。集群总览统计两类任务，弹性任务分析仅展示 ElasticJob（含关闭弹性的 ElasticJob）。仅处理成功响应中的 low_code 记录，按集群和任务 ID 去重。平台故障时总览提示暂不可用；基线预览和保存均需要成功取数。
 
 - 总览 `GET /api/v1/elastic/overview` 接收集群、资源池、Unix 秒 `start` 和 `end`。以完成时间归属左闭右开周期。实测 JCT 等于 finishTime 减 createdTime；排队 P50 使用 totalQueueTime（秒）。排队明细统计本期完成任务中发生等待的任务数和累计等待时长，接口缺少等待 GPU 数时显示空值。
-- 服务端通过 `DLROVER_GPU_UTILIZATION_URL` 指定独立的 GPU 使用率 GET 接口。部署配置默认指向 `http://127.0.0.1:8080/api/v1/elastic/mock/gpu-utilization`；本地未配置时直接使用同一模拟数据生成函数。切换真实服务时替换该 URL 并重启服务。集群总览和基线快照都传入 `cluster`、`resource_pool`、`start`、`end`（Unix 秒）。响应示例为 `{"gpu_source":"mock","gpu_utilization":65,"gpu_coverage":100,"gpu_series":[60,70]}`，其中序列为周期内等间距采样，百分数取 0–100，缺失值用 null。真实服务可返回 `gpu_source: "api"`。已配置接口失败时返回数据不可用。任务级 GPU 数仍使用 DLRover 监控。
+- 服务端通过 `DLROVER_GPU_UTILIZATION_URL` 兼容旧 GPU 接口。配置 `DLROVER_PROMETHEUS_URL` 后，集群总览和基线快照优先使用 Prometheus 的 `/api/v1/query_range`，按所选周期执行 `avg(avg by (instance, id) (npu_chip_info_hbm_utilization))`。统计范围为该数据源中的全部设备。周期均值取有效采样点的平均，缺失点为 null，覆盖率为有效点占比。未配置 Prometheus 和旧接口时使用模拟数据。
 - 有效次数统计指定范围内 DLRover 执行完成且收益评估已采纳的调整计划。通过 ElasticJob 的 `low_code_platform_task_id` 标签关联平台 taskId；无唯一关联时只展示平台生命周期和排队信息。事件数据为已记录次数。
 - 基线预览与保存使用相同数据源和选定基线周期。快照内容在保存时发生变化会要求重新预览。高开平台暂未接入。

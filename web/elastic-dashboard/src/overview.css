@@ -1,4 +1,4 @@
-.overview{display:grid;gap:14px}.overview .panel{margin:0;min-width:0}.overview h2{font-size:17px;margin:0 0 12px}.overview .cluster-filters,.comparison-strip{display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px}.comparison-strip{padding:12px 16px;background:#ebf3ff;border-radius:8px}.comparison-strip>span{padding-left:12px;border-left:1px solid #cdd7e6;font-size:13px}.comparison-strip button,.overview .section-heading>.row-link{margin-left:auto}.comparison-key{display:flex;align-items:center;justify-content:flex-end;gap:8px;color:#48566b;font-size:13px}.comparison-key i{width:22px;height:3px;background:#9ca3af}.comparison-key i:last-of-type{background:#176afa}.overview-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.overview-cards strong{font-size:clamp(22px,2vw,32px)}.overview-cards em{display:inline-block;margin-left:8px;padding:3px 7px;border-radius:6px;font-style:normal;font-weight:650}.overview-cards .better{background:#e1f6e5;color:#13723e}.overview-cards .worse{background:#fff1e1;color:#9e520e}.overview-cards p,.overview-cards small{color:#596779}.overview-trends{display:grid;grid-template-columns:1.8fr 1fr;gap:14px}.overview-trends svg{display:block;width:100%;font-size:11px;fill:#516079}.trend-empty{min-height:120px;display:grid;place-items:center;color:#687587}.queue-line{display:flex;justify-content:space-between;border-bottom:1px solid #e1e6ed;padding:9px 0;margin:0}.overview .section-heading{justify-content:flex-start;flex-wrap:wrap;gap:12px}.overview .section-heading h2{margin:0}.overview .table-scroll{overflow:auto}@media(max-width:1050px){.overview-cards{grid-template-columns:repeat(2,1fr)}}@media(max-width:720px){.overview-trends,.overview-cards{grid-template-columns:1fr}}
+.overview{display:grid;gap:14px}.overview .panel{margin:0;min-width:0}.overview h2{font-size:17px;margin:0 0 12px}.overview .cluster-filters,.comparison-strip{display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px}.comparison-strip{padding:12px 16px;background:#ebf3ff;border-radius:8px}.comparison-strip>span{padding-left:12px;border-left:1px solid #cdd7e6;font-size:13px}.comparison-strip button,.overview .section-heading>.row-link{margin-left:auto}.comparison-key{display:flex;align-items:center;justify-content:flex-end;gap:8px;color:#48566b;font-size:13px}.comparison-key i{width:22px;height:3px;background:#9ca3af}.comparison-key i:last-of-type{background:#176afa}.overview-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.overview-cards strong{font-size:clamp(22px,2vw,32px)}.overview-cards em{display:inline-block;margin-left:8px;padding:3px 7px;border-radius:6px;font-style:normal;font-weight:650}.overview-cards .better{background:#e1f6e5;color:#13723e}.overview-cards .worse{background:#fff1e1;color:#9e520e}.overview-cards p,.overview-cards small{color:#596779}.overview-trends{display:grid;grid-template-columns:1.8fr 1fr;gap:14px}.overview-trends svg[role=img]{display:block;width:100%;font-size:11px;fill:#516079}.trend-empty{min-height:120px;display:grid;place-items:center;color:#687587}.queue-line{display:flex;justify-content:space-between;border-bottom:1px solid #e1e6ed;padding:9px 0;margin:0}.overview .section-heading{justify-content:flex-start;flex-wrap:wrap;gap:12px}.overview .section-heading h2{margin:0}.overview .table-scroll{overflow:auto}@media(max-width:1050px){.overview-cards{grid-template-columns:repeat(2,1fr)}}@media(max-width:720px){.overview-trends,.overview-cards{grid-template-columns:1fr}}
 
 /* Shared controls for the cluster page and its baseline dialog. */
 .cluster-page {
@@ -174,7 +174,7 @@
 
 .overview-metric { position: relative; }
 .overview-metric:focus-within, .overview-metric:hover { z-index: 1; }
-.overview .overview-metric h2 { align-items: center; gap: 4px; }
+.overview .overview-metric h2, .gpu-trend-title { display: flex; align-items: center; gap: 4px; }
 .overview-metric-icon {
   display: inline-grid; place-items: center; flex: none; margin-left: auto;
   width: 28px; height: 28px; border-radius: 7px; color: #1769df; background: #edf4ff;
@@ -223,3 +223,8 @@
   .snapshot-preview .snapshot-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .snapshot-summary { grid-template-columns: 1fr; }
 }
+
+.gpu-trend-title { position: relative; }
+.gpu-trend-title [role=tooltip] { z-index: 2; line-height: 1.55; }
+.gpu-trend-title [role=tooltip] b { display: block; }
+.overview .formula-tip code { overflow-wrap: anywhere; }
