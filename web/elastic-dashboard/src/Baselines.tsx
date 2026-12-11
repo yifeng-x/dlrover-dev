@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState, type ReactNode} from 'react';
+import {useEffect, useId, useRef, useState, type ReactNode} from 'react';
 import type {FilterOptions} from './useFilterOptions';
 import FormulaTip from './FormulaTip';
 import {Clock3, Cpu, Timer, Layers, TrendingUp, TrendingDown, Minus, X, RefreshCw, Info, type LucideIcon} from 'lucide-react';
@@ -9,7 +9,8 @@ import './overview.css';
 import {dateTime, isEffectiveEvent, jobSchema, type ElasticEvent, type Job} from './model';
 
 type QueueSnapshot = {jobs:number|null; waitMinutes:number|null; gpus:number|null};
-type Metrics = {gpu_source?:string;queue_source?:string;gpu_series?:(number|null)[];gpu_coverage?:number|null;queue?:QueueSnapshot;gpu_utilization?:number|null; queue_p50_seconds?:number|null; effective_events?:number|null; total_jobs:number; measured_jobs:number; mean_seconds:number|null; p50_seconds:number|null; p95_seconds:number|null};
+type ResourceSample = {total_gpus?:number; allocated_gpus?:number; running_jobs?:number; queued_jobs?:number};
+type Metrics = {resource_series?:(ResourceSample|null)[];gpu_source?:string;queue_source?:string;gpu_series?:(number|null)[];gpu_coverage?:number|null;queue?:QueueSnapshot;gpu_utilization?:number|null; queue_p50_seconds?:number|null; effective_events?:number|null; total_jobs:number; measured_jobs:number; mean_seconds:number|null; p50_seconds:number|null; p95_seconds:number|null};
 type Snapshot = {id:string; name:string; kind:string; resource_pool:string; strategy?:string; start:number; end:number; cutoff:number; metrics:Metrics};
 const names:Record<string,string> = {disabled:'非弹性基线', enabled:'弹性基线'};
 const local = (s:number)=>new Date((s+28800)*1000).toISOString().slice(0,16);
@@ -167,7 +168,13 @@ function demoPreview(form:DemoForm):Snapshot{
   return {id:'manual-demo-'+Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),name,kind,strategy,resource_pool,start,end,cutoff:demoEnd,metrics};
 }
 
-type Activity = {effective_records?:Pick<ElasticEvent,'id'|'occurred_at'|'type'>[];failed_attempts?:number;expanded:number; shrunk:number; adjusted:number; effective:number; complete:boolean};
+type EventRecord = Pick<ElasticEvent,'id'|'occurred_at'|'type'>;
+type TrendMarker = {at:number; kind:'expand'|'shrink'; job:string};
+const markerStyles = {
+  expand:{label:'弹性扩容',color:'#358744',stroke:'#358744',background:'#e8f4ea'},
+  shrink:{label:'弹性缩容',color:'#99550f',stroke:'#efb867',background:'#fff0e0'},
+};
+type Activity = {name?:string;scaling_records?:EventRecord[];effective_records?:Pick<ElasticEvent,'id'|'occurred_at'|'type'>[];failed_attempts?:number;expanded:number; shrunk:number; adjusted:number; effective:number; complete:boolean};
 function useActivity(mode:Mode, ids:string[],start:number,end:number){
   const [result,setResult]=useState<Record<string,Activity|null>>({});
   const key=JSON.stringify(ids);
@@ -184,7 +191,7 @@ function useActivity(mode:Mode, ids:string[],start:number,end:number){
           const events=scopedEvents.filter(e=>e.execution_status==='completed');
           const effectiveRecords=events.filter(isEffectiveEvent);
           const activity={failed_attempts:scopedEvents.filter(e=>e.execution_status==='failed' && e.stages.some(s=>s.name==='开始调整')).length,expanded:events.filter(e=>e.type==='expand').length,shrunk:events.filter(e=>e.type==='shrink').length,
-            adjusted:events.length,effective:effectiveRecords.length,effective_records:effectiveRecords,complete:data.summary.complete};
+            scaling_records:events,adjusted:events.length,effective:effectiveRecords.length,effective_records:effectiveRecords,complete:data.summary.complete};
           if(!c.signal.aborted)setResult(old=>({...old,[uid]:activity}));
         } catch {
           if(!c.signal.aborted)setResult(old=>({...old,[uid]:null}));
@@ -209,8 +216,12 @@ function MetricTip({title, sections}: {title:string; sections:Record<string, Rea
   </FormulaTip>;
 }
 
-function GpuTrend({baselineLabel,current,baseline,start,end,real}:{baselineLabel:string;real?:{mockLabel:string;current:(number|null)[];baseline:(number|null)[]};current:number|null;baseline:number|null;start:number;end:number}){
+function GpuTrend({baselineLabel,current,baseline,start,end,real,markers}:{markers:TrendMarker[];baselineLabel:string;real?:{resources?:Metrics['resource_series'];mockLabel:string;current:(number|null)[];baseline:(number|null)[]};current:number|null;baseline:number|null;start:number;end:number}){
   const duration=end-start;
+  const gradient=useId();
+  const [showBaseline,setBaseline]=useState(true);
+  const [showEvents,setEvents]=useState(true);
+  const [showArea,setArea]=useState(true);
   const panelRef=useRef<HTMLElement>(null);
   const [chartWidth,setChartWidth]=useState(675);
   useEffect(()=>{
@@ -233,13 +244,47 @@ function GpuTrend({baselineLabel,current,baseline,start,end,real}:{baselineLabel
   const series={baseline:samples('baseline'),current:samples('current')};
   const values=(key:typeof keys[number])=>new Map(series[key].map(p=>[p.fraction,p.value]));
   const currentValues=values('current'), baselineValues=values('baseline');
-  const points=Array.from(new Set([...currentValues.keys(),...baselineValues.keys()])).sort((a,b)=>a-b)
+  const points=Array.from(new Set([...currentValues.keys(),...(showBaseline?baselineValues.keys():[])])).sort((a,b)=>a-b)
     .map(fraction=>({fraction,x:50+600*fraction,current:currentValues.get(fraction)??null,baseline:baselineValues.get(fraction)??null}));
   const y=(value:number)=>132-value*1.12;
   function curve(key:typeof keys[number]){
     return series[key].map((p,i)=>p.value===null?'':(i===0||series[key][i-1].value===null?'M':'L')+
       (50+600*p.fraction)+','+y(p.value)).join(' ');
   }
+  const hasBaseline=series.baseline.some(p=>p.value!==null);
+  const hasCurrent=series.current.some(p=>p.value!==null);
+  const visibleKeys=keys.filter(key=>key==='current'||showBaseline);
+  const area:string[]=[];
+  let segment:string[]=[];
+  let firstX=0,lastX=0;
+  function closeSegment(){
+    if(segment.length) area.push(segment.join(' '),`L${lastX},132 L${firstX},132 Z`);
+    segment=[];
+  }
+  for(const sample of series.current){
+    if(sample.value===null){closeSegment();continue;}
+    lastX=50+600*sample.fraction;
+    if(!segment.length) firstX=lastX;
+    segment.push(`${segment.length?'L':'M'}${lastX},${y(sample.value)}`);
+  }
+  closeSegment();
+  const labels=[-Infinity,-Infinity];
+  const annotations=(showEvents?markers:[]).filter(m=>m.at>=start&&m.at<end)
+    .sort((a,b)=>a.at-b.at).map(marker=>{
+      const fraction=(marker.at-start)/duration;
+      const x=50+fraction*600;
+      const labelX=Math.max(52,Math.min(642,x));
+      const lane=labels.findIndex(right=>right+58<=labelX);
+      if(lane>=0) labels[lane]=labelX;
+      const index=Math.floor(fraction*(real?series.current.length:24));
+      const sample=series.current[index];
+      const next=series.current[index+1];
+      let value=sample?.value??null;
+      if(value!==null && sample.fraction<fraction){
+        value=next?.value!=null ? value+(next.value-value)*(fraction-sample.fraction)/(next.fraction-sample.fraction) : null;
+      }
+      return {marker,x,labelX,lane,value};
+    });
   const active=hover?points[hover.index]:null;
   const days = duration / day;
   const divisions = days >= 2 ? Math.min(7, Math.floor(days)) : 4;
@@ -250,14 +295,32 @@ function GpuTrend({baselineLabel,current,baseline,start,end,real}:{baselineLabel
   const spacing=angled ? labelWidth*0.87+12 : labelWidth+16;
   const tickIntervals=Math.max(1,Math.min(divisions,Math.floor(plotWidth/spacing)));
   const labelY=angled ? 147+labelWidth*0.25 : 151;
-  const tipWidth=172;
-  return <section ref={panelRef} className="panel"><h2 className="gpu-trend-title">GPU 平均使用率趋势<MetricTip title="GPU 平均使用率趋势" sections={gpuTip}/> {real?.mockLabel&&<small className="badge blue">{real.mockLabel}</small>}</h2><div className="comparison-key"><i/>{baselineLabel} <i/>当前周期</div>{points.every(p=>p.current===null&&p.baseline===null)?<p className="trend-empty">当前周期暂无 GPU 平均使用率采样</p>:
-    <svg viewBox={`0 0 675 ${angled ? Math.ceil(labelY+labelWidth*0.25+12) : 162}`} role="img" aria-label="GPU 平均使用率，按周期内经过时间对齐">
-      {[0,25,50,75,100].map(n=><g key={n}><text x="42" y={136-n*1.12} textAnchor="end">{n}%</text><path d={`M50 ${132-n*1.12}h600`} stroke="#e3e8ee"/></g>)}
-      {(['baseline','current'] as const).map(key=><g key={key}>
-        <path d={curve(key)} stroke={key==='current'?'#176afa':'#9ca3af'} fill="none" strokeWidth={key==='current'?3:2}/>
-        {points.map((p,i)=>p[key]!==null &&
-          <circle key={i} cx={p.x} cy={y(p[key])} r="2.7" fill="white" strokeWidth="1.5" stroke={key==='current'?'#176afa':'#9ca3af'}/>)}
+  const delta=active?.current!=null && active.baseline!=null ? active.current-active.baseline : null;
+  const sampleIndex=active?series.current.findIndex(p=>p.fraction===active.fraction):-1;
+  const resources=real ? real.resources?.[sampleIndex] : {total_gpus:64,allocated_gpus:48,running_jobs:6,queued_jobs:2};
+  const resourceRows=[
+    ['集群 GPU 总数',resources?.total_gpus,'卡'],
+    ['已分配 GPU 数量',resources?.allocated_gpus,'卡'],
+    ['运行中任务',resources?.running_jobs,'个'],
+    ['排队中任务',resources?.queued_jobs,'个'],
+  ] as const;
+  const tipWidth=Math.min(262,chartWidth);
+  const tipLeft=hover&&hover.x+12+tipWidth<=chartWidth?hover.x+12:Math.max(0,(hover?.x??0)-tipWidth-12);
+  const percent=(value:number|null)=>value===null?'—':value.toFixed(2)+'%';
+  return <section ref={panelRef} className="panel gpu-trend"><h2 className="gpu-trend-title">GPU 平均使用率趋势<MetricTip title="GPU 平均使用率趋势" sections={gpuTip}/> {real?.mockLabel&&<small className="badge blue">{real.mockLabel}</small>}</h2>
+    <div className="gpu-controls">
+      <label><input type="checkbox" checked={showBaseline} onChange={e=>setBaseline(e.target.checked)}/>对比基线</label>
+      <label><input type="checkbox" checked={showEvents} onChange={e=>setEvents(e.target.checked)}/>弹性事件</label>
+      <label><input type="checkbox" checked={showArea} onChange={e=>setArea(e.target.checked)}/>面积填充</label>
+    </div>{!hasCurrent&&!(showBaseline&&hasBaseline)?<p className="trend-empty">当前周期暂无 GPU 平均使用率采样</p>:
+    <div className="gpu-plot"><svg viewBox={`0 -30 675 ${30+(angled ? Math.ceil(labelY+labelWidth*0.25+12) : 162)}`} role="img" aria-label="GPU 平均使用率，按周期内经过时间对齐">
+      {[0,25,50,75,100].map(n=><g key={n}><text x="42" y={136-n*1.12} textAnchor="end">{n}%</text><path d={`M50 ${132-n*1.12}h600`} stroke="#dce2e8" strokeDasharray="1 4" strokeLinecap="round" vectorEffect="non-scaling-stroke"/></g>)}
+      {showArea&&<><defs><linearGradient id={gradient} x2="0" y2="1"><stop stopColor="#4a80d8" stopOpacity=".22"/><stop offset="1" stopColor="#4a80d8" stopOpacity=".02"/></linearGradient></defs>
+        <path d={area.join(' ')} fill={`url(#${gradient})`}/></>}
+      {visibleKeys.map(key=><g key={key}>
+        <path d={curve(key)} strokeDasharray={key==='baseline'?'8 4':undefined} stroke={key==='current'?'#176afa':'var(--gpu-baseline)'} fill="none" strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinejoin="round"/>
+        {series[key].map((p,i)=>p.value!==null && series[key][i-1]?.value==null && series[key][i+1]?.value==null &&
+          <circle key={i} cx={50+600*p.fraction} cy={y(p.value)} r="2.7" fill="white" strokeWidth="1.5" stroke={key==='current'?'#176afa':'var(--gpu-baseline)'}/>)}
       </g>)}
       {Array.from({length:tickIntervals+1}, (_,i)=>{
         const fraction=i/tickIntervals;
@@ -279,20 +342,45 @@ function GpuTrend({baselineLabel,current,baseline,start,end,real}:{baselineLabel
         onPointerMove={event=>{
           const bounds=event.currentTarget.getBoundingClientRect();
           const fraction=Math.max(0,Math.min(1,(event.clientX-bounds.left)/bounds.width));
-          setHover({index:points.reduce((nearest,p,i)=>Math.abs(p.fraction-fraction)<Math.abs(points[nearest].fraction-fraction)?i:nearest,0),x:50+600*fraction,
-            y:20+112*(event.clientY-bounds.top)/bounds.height});
+          setHover({index:points.reduce((nearest,p,i)=>Math.abs(p.fraction-fraction)<Math.abs(points[nearest].fraction-fraction)?i:nearest,0),x:event.clientX-event.currentTarget.ownerSVGElement!.getBoundingClientRect().left,
+            y:event.clientY-event.currentTarget.ownerSVGElement!.getBoundingClientRect().top});
         }} onPointerLeave={()=>setHover(null)} onPointerCancel={()=>setHover(null)}/>
+      {annotations.map(({marker,x,labelX,lane,value},i)=>{
+        const {color,stroke,background,label}=markerStyles[marker.kind];
+        const top=lane===0?-25:-4;
+        return <g key={i} onPointerEnter={()=>setHover(null)}>
+          <title>{dateTime(marker.at)+' · '+marker.job+' · '+label}</title>
+          <line x1={x} x2={x} y1={lane<0?20:top+18} y2="132" stroke={stroke} strokeDasharray="4 4"/>
+          {value!==null&&<circle cx={x} cy={y(value)} r="3.6" fill={color} stroke="white"/>}
+          {lane>=0&&<g transform={`translate(${labelX} ${top})`}>
+            <rect x="-26" width="52" height="18" rx="4" fill={background}/>
+            <text textAnchor="middle" y="13" fill={color}>{label}</text>
+          </g>}
+        </g>;
+      })}
       {active&&hover&&<g pointerEvents="none">
-        <line x1={active.x} x2={active.x} y1="20" y2="132" stroke="#71849d" strokeDasharray="4 3"/>
-        {(['baseline','current'] as const).map(key=>active[key]!==null&&<circle key={key} cx={active.x} cy={y(active[key])} r="3.5" fill={key==='current'?'#176afa':'#9ca3af'} stroke="white"/>)}
-        <g transform={`translate(${hover.x+tipWidth+10<=675?hover.x+10:hover.x-tipWidth-10},${Math.max(2,Math.min(90,hover.y-22))})`}>
-          <rect width={tipWidth} height="66" rx="6" fill="white" stroke="#ccd8e7"/>
-          <text x="10" y="17" fontWeight="600">{dateTime(start+duration*active.fraction)}</text>
-          <text x="10" y="38" fill="#176afa">当前周期　{active.current===null?'—':active.current.toFixed(1)+'%'}</text>
-          <text x="10" y="55">对比基线　{active.baseline===null?'—':active.baseline.toFixed(1)+'%'}</text>
-        </g>
+        <line x1={active.x} x2={active.x} y1="20" y2="132" stroke="#263442" strokeWidth="1.5" vectorEffect="non-scaling-stroke"/>
+        {visibleKeys.map(key=>active[key]!==null&&<circle key={key} cx={active.x} cy={y(active[key])} r="3.5" fill={key==='current'?'#176afa':'var(--gpu-baseline)'} stroke="white"/>)}
       </g>}
-    </svg>}</section>;
+    </svg>
+    {active&&hover&&<div className="gpu-tooltip" role="tooltip" style={{width:tipWidth,left:tipLeft,top:Math.max(0,hover.y-60)}}>
+      <div className="gpu-tooltip-heading"><strong>{dateTime(start+duration*active.fraction)}</strong>
+        {(!real||real.mockLabel)&&<small>{real?.mockLabel||'示意'}</small>}</div>
+      <dl>
+        <dt className="gpu-current-label">当前 GPU 使用率</dt><dd><strong>{percent(active.current)}</strong></dd>
+        {showBaseline&&<>
+          <dt className="gpu-baseline-label">基线 GPU 使用率</dt><dd><strong>{percent(active.baseline)}</strong></dd>
+          <dt>使用率差值</dt><dd className={delta==null?'':delta>0?'gpu-positive':delta<0?'gpu-negative':''}>
+            {delta==null?'—':(delta>0?'+':'')+delta.toFixed(2)+' pp'}</dd>
+        </>}
+      </dl>
+      <dl>{resourceRows.map(([label,count,unit])=><div className="gpu-resource-row" key={label}>
+        <dt>{label}</dt><dd>{count==null?'暂无数据':count+' '+unit}</dd>
+      </div>)}</dl>
+    </div>}
+    </div>}
+    <div className="comparison-key gpu-key">{hasCurrent&&<><i className="current"/>当前周期</>}{showBaseline&&hasBaseline&&<><i/>{baselineLabel}</>}</div>
+  </section>;
 }
 
 function comparisonTone(delta:number|null, lower?:boolean){
@@ -402,6 +490,18 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
   const rows=demo?demoRows:remote?.jobs??[];
   const mean=demo?localMean:remote?.metrics.mean_seconds??null;
   const activity=demo?demoActivity:remote?.activity??{};
+  const markers:TrendMarker[]=[];
+  function addScaling(job:string,events:EventRecord[]){
+    for(const e of events){
+      if(e.type==='expand'||e.type==='shrink') markers.push({at:e.occurred_at,kind:e.type,job});
+    }
+  }
+  if(demo){
+    const markerJobs=scoped.filter(j=>!pool||j.resource_pool===pool);
+    for(const j of markerJobs) addScaling(j.name,demoDashboard(j.uid).events.filter(e=>e.execution_status==='completed'));
+  }else{
+    for(const [uid,a] of Object.entries(activity)) addScaling(a?.name??uid,a?.scaling_records??a?.effective_records??[]);
+  }
   const activityLoading=(demo||!!remote)&&rows.some(j=>!(j.uid in activity));
   const effective=rows.reduce((n,j)=>n+(activity[j.uid]?.effective??0),0);
   const partial=rows.some(j=>!activity[j.uid]?.complete);
@@ -457,15 +557,28 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
         <button className="row-link" onClick={()=>{setDetail(true);setFilter('effective');document.getElementById('overview-tasks')?.scrollIntoView({block:'nearest'});}}>查看有效任务 →</button>
       </OverviewMetric>
     </div>
-    <div className="overview-trends"><GpuTrend baselineLabel={baseline?names[baseline.kind]:'对比基线'} real={demo?undefined:{mockLabel:mockGpuPeriods && mockGpuPeriods+'模拟数据',current:remote?.metrics.gpu_series??[],baseline:base?.gpu_series??[]}} current={gpu} baseline={base?.gpu_utilization??null} start={start} end={end}/><section className="panel"><h2>集群排队情况</h2>
-    <small className="muted">{demo?'周期结束时仍在排队的任务':'周期内已完成任务的排队记录'} · 基线 → 当前</small>
-    {([['jobs','集群排队任务数','个'],['waitMinutes','排队总时长','分钟'],['gpus','排队等待总GPU数','张']] as const).map(([key,label,unit])=>{
-      const previous=demo||base?.queue_source==='low_code'?base?.queue?.[key]:null, current=currentQueue?.[key];
-      const tone=comparisonTone(previous!=null && current!=null?current-previous:null,true);
-      return <p className="queue-line" key={key} title={key==='waitMinutes'?(demo?'期末等待时长之和':'已完成任务的累计排队秒数之和 ÷ 60'):key==='gpus'&&!demo?'平台接口未提供等待 GPU 数':undefined}>
-        {label}<span>{previous!=null?previous+' '+unit:'—'} → <b className={'queue-actual '+tone}>{current!=null?current+' '+unit:'—'}</b></span>
-      </p>;
-    })}</section></div>
+    <div className="overview-trends"><GpuTrend markers={markers} baselineLabel={baseline?names[baseline.kind]:'对比基线'} real={demo?undefined:{resources:remote?.metrics.resource_series,mockLabel:mockGpuPeriods && mockGpuPeriods+'模拟数据',current:remote?.metrics.gpu_series??[],baseline:base?.gpu_series??[]}} current={gpu} baseline={base?.gpu_utilization??null} start={start} end={end}/><section className="panel queue-details">
+      <h2>集群排队详情</h2>
+      <div className="queue-summary">
+        <p className="muted queue-subtitle">{demo?'周期结束时仍在排队的任务':'周期内已完成任务的排队记录'}</p>
+        <div className="queue-legend"><span>对比基线</span><span>当前周期</span></div>
+      </div>
+      {([['jobs','集群排队任务数','个'],['waitMinutes','排队总时长','分钟'],['gpus','排队等待总 GPU 数','张']] as const).map(([key,label,unit])=>{
+        const previous=(demo||base?.queue_source==='low_code'?base?.queue?.[key]:null)??null;
+        const current=currentQueue?.[key]??null;
+        const delta=change(previous,current);
+        const maximum=Math.max(previous??0,current??0);
+        return <div className="queue-metric" key={key}>
+          <div className="queue-metric-heading"><strong>{label}</strong>
+            <span className={comparisonTone(delta,true)}>{delta===null?'—':(delta<0?'↘ ':delta>0?'↗ ':'')+Math.abs(delta).toFixed(1)+'%'}</span>
+          </div>
+          {([['对比基线',previous],['当前周期',current]] as const).map(([period,value])=>
+            <div className="queue-bar-row" key={period} aria-label={period+'，'+label+'，'+(value==null?'暂无数据':value+unit)}>
+              <div aria-hidden="true">{value!=null&&<i style={{width:(maximum?value/maximum*100:0)+'%'}}/>}</div>
+              <span>{value==null?'—':value.toLocaleString('zh-CN',{maximumFractionDigits:2})+' '+unit}</span>
+            </div>)}
+        </div>;
+      })}</section></div>
     <section className="panel" id="overview-tasks"><div className="section-heading"><h2>任务明细</h2>{detail&&<div className="tabs" role="group" aria-label="任务明细筛选">{[['all','全部任务'],['adjusted','实际发生调整'],['effective','有效调整']].map(([k,v])=><button key={k} aria-pressed={filter===k} className={filter===k?'selected':''} onClick={()=>setFilter(k)}>{v}</button>)}</div>}<button className="row-link" aria-expanded={detail} onClick={()=>setDetail(!detail)}>{detail?'收起明细':'查看任务明细'}</button></div>
     {detail&&<div className="table-scroll"><table><thead><tr>{['任务名','任务类型','弹性开关','有效弹性记录','实测 JCT','操作'].map(v=><th key={v}>{v}</th>)}</tr></thead><tbody>{visible.map(j=>{
       const a=activity[j.uid];

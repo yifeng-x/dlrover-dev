@@ -15,6 +15,7 @@
 
 import json
 import math
+import os
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
@@ -185,11 +186,46 @@ class PrometheusBenefits:
             if not remainder and 0 <= index < count and 0 <= value <= 100:
                 series[index] = value
         valid = [value for value in series if value is not None]
-        return dict(
+        metrics = dict(
             gpu_source="prometheus", gpu_series=series,
             gpu_utilization=round(sum(valid) / len(valid), 2) if valid else None,
             gpu_coverage=round(100 * len(valid) / count, 2),
         )
+
+        query = os.getenv("DLROVER_GPU_RESOURCE_QUERY", "").strip()
+        if query:
+            try:
+                response = self._query_range(dict(
+                    query=query, start=start, end=end, step=step_ms / 1000,
+                ))
+                metrics["resource_series"] = self._resource_samples(
+                    response, start_ms, step_ms, count
+                )
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                logger.warning("GPU resource history unavailable: %s", type(exc).__name__)
+        return metrics
+
+    @staticmethod
+    def _resource_samples(response, start_ms, step_ms, count):
+        data = response["data"]
+        if response["status"] != "success" or data["resultType"] != "matrix":
+            raise ValueError("Invalid resource range response")
+        rows = [{} for _ in range(count)]
+        fields = {"total_gpus", "allocated_gpus", "running_jobs", "queued_jobs"}
+        seen = set()
+        for series in data["result"]:
+            field = series["metric"].get("resource_stat")
+            if field not in fields:
+                continue
+            if field in seen:
+                raise ValueError("Multiple resource series for one count")
+            seen.add(field)
+            for timestamp, raw in series["values"]:
+                index, remainder = divmod(round(float(timestamp) * 1000) - start_ms, step_ms)
+                value = float(raw)
+                if not remainder and 0 <= index < count and value.is_integer() and value >= 0:
+                    rows[index][field] = int(value)
+        return rows
 
     def _query_range(self, params):
         headers = {"Accept": "application/json"}

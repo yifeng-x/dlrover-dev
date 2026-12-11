@@ -108,7 +108,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     options = filter_options()
                 except ValueError as exc:
-                    logger.warning("Dashboard filter configuration unavailable: %s", exc)
+                    logger.warning("Dashboard filter-options unavailable: %s", exc)
                     return self.send_json(503, {"code": "FILTER_OPTIONS_UNAVAILABLE"})
                 return self.send_json(200, {"items": options})
             if path == mock_low_code.PATH:

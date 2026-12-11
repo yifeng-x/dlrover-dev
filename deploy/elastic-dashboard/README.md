@@ -30,6 +30,19 @@ data:
 
 应用更新后的 ConfigMap。首次升级需要同时应用新的 Deployment 以挂载配置目录；后续只需更新 ConfigMap。Kubernetes 将内容投射到 Pod 后，后端每次收到 `GET /api/v1/elastic/filter-options` 都读取当前文件，打开的真实 API 页面每 15 秒刷新选项。集群可以配置为空列表，仍可查询全部资源池。空映射 `{}` 或缺少此文件时，看板显示“未配置集群”。集群外启动后端时，可通过 `DLROVER_FILTER_OPTIONS_FILE` 指向相同格式的本地文件。
 
+若使用单独维护的 `elastic-dashboard-config.yaml`，部署和更新都应使用该文件。同名 ConfigMap 再次应用仓库默认的 `configmap.yaml` 会将筛选项改回 `{}`。以下以已有的 `dlrover` 命名空间为例：
+
+```bash
+kubectl -n dlrover apply -f deploy/elastic-dashboard/elastic-dashboard-config.yaml
+kubectl -n dlrover get configmap elastic-dashboard-config -o go-template='{{index .data "filter-options.yaml"}}{{"\n"}}'
+kubectl -n dlrover exec deploy/elastic-dashboard -c api -- sh -c 'p="${DLROVER_FILTER_OPTIONS_FILE:-/etc/dlrover/dashboard/filter-options.yaml}"; echo "$p"; cat "$p"'
+kubectl -n dlrover logs deploy/elastic-dashboard -c api --since=10m | grep filter-options
+```
+
+`DLROVER_FILTER_OPTIONS_FILE` 指定后端容器内可读的 **文件路径**。默认挂载使用整个目录，ConfigMap 卷同步后，下次请求即可看到新映射。若覆盖路径，请确保文件挂载到对应位置；单文件 `subPath` 挂载不会接收后续更新。通过 ConfigMap 的 `envFrom` 修改路径变量后，执行 `kubectl -n dlrover rollout restart deployment/elastic-dashboard` 让新 Pod 获取环境变量。
+
+请求筛选接口后，后端日志中的 `file missing` 表示路径下找不到文件，`mapping is empty` 表示读到了空映射，`loaded` 列出集群及资源池数量。空文件、格式错误或读取失败会返回 HTTP 503，日志中包含路径和原因。
+
 ## 部署与接入
 
 启动入口直接写在 `deployment.yaml` 的 `/bin/bash -c` 多行 `command` 中：

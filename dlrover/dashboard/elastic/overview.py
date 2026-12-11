@@ -65,8 +65,16 @@ def gpu_metrics(cluster, pool, start, end, prometheus=None):
         if any(v is not None and not (finite(v) and 0 <= v <= 100)
                for v in [average, coverage, *series]):
             raise ValueError("Invalid GPU percentage")
-        return dict(gpu_source="mock" if data.get("gpu_source") == "mock" else "api",
+        metrics = dict(gpu_source="mock" if data.get("gpu_source") == "mock" else "api",
                     gpu_utilization=average, gpu_coverage=coverage, gpu_series=series)
+        resources = data.get("resource_series")
+        if isinstance(resources, list) and len(resources) == len(series):
+            fields = ("total_gpus", "allocated_gpus", "running_jobs", "queued_jobs")
+            metrics["resource_series"] = [
+                {k: row[k] for k in fields if type(row.get(k)) is int and row[k] >= 0}
+                if isinstance(row, dict) else None for row in resources
+            ]
+        return metrics
     except (OSError, ValueError) as exc:
         logger.warning("GPU utilization query failed cluster=%r pool=%r start=%s end=%s error=%s status=%s",
                        cluster, pool, start, end, type(exc).__name__, getattr(exc, "code", None))
@@ -152,6 +160,10 @@ def period_metrics(service, cluster, pool, start, end, cutoff):
             expanded=sum(e["type"] == "expand" for e in completed),
             shrunk=sum(e["type"] == "shrink" for e in completed),
             adjusted=len(completed), effective=len(effective_records),
+            scaling_records=[
+                {k: event[k] for k in ("id", "occurred_at", "type")}
+                for event in completed if event["type"] in ("expand", "shrink")
+            ],
             effective_records=effective_records,
             complete=False,
         )

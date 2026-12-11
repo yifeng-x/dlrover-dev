@@ -1,4 +1,4 @@
-.overview{display:grid;gap:14px}.overview .panel{margin:0;min-width:0}.overview h2{font-size:17px;margin:0 0 12px}.overview .cluster-filters,.comparison-strip{display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px}.comparison-strip{padding:12px 16px;background:#ebf3ff;border-radius:8px}.comparison-strip>span{padding-left:12px;border-left:1px solid #cdd7e6;font-size:13px}.comparison-strip button,.overview .section-heading>.row-link{margin-left:auto}.comparison-key{display:flex;align-items:center;justify-content:flex-end;gap:8px;color:#48566b;font-size:13px}.comparison-key i{width:22px;height:3px;background:#9ca3af}.comparison-key i:last-of-type{background:#176afa}.overview-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.overview-cards strong{font-size:clamp(22px,2vw,32px)}.overview-cards em{display:inline-block;margin-left:8px;padding:3px 7px;border-radius:6px;font-style:normal;font-weight:650}.overview-cards .better{background:#e1f6e5;color:#13723e}.overview-cards .worse{background:#fff1e1;color:#9e520e}.overview-cards p,.overview-cards small{color:#596779}.overview-trends{display:grid;grid-template-columns:1.8fr 1fr;gap:14px}.overview-trends svg[role=img]{display:block;width:100%;font-size:11px;fill:#516079}.trend-empty{min-height:120px;display:grid;place-items:center;color:#687587}.queue-line{display:flex;justify-content:space-between;border-bottom:1px solid #e1e6ed;padding:9px 0;margin:0}.overview .section-heading{justify-content:flex-start;flex-wrap:wrap;gap:12px}.overview .section-heading h2{margin:0}.overview .table-scroll{overflow:auto}@media(max-width:1050px){.overview-cards{grid-template-columns:repeat(2,1fr)}}@media(max-width:720px){.overview-trends,.overview-cards{grid-template-columns:1fr}}
+.overview{display:grid;gap:14px}.overview .panel{margin:0;min-width:0}.overview h2{font-size:17px;margin:0 0 12px}.overview .cluster-filters,.comparison-strip{display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px}.comparison-strip{padding:12px 16px;background:#ebf3ff;border-radius:8px}.comparison-strip>span{padding-left:12px;border-left:1px solid #cdd7e6;font-size:13px}.comparison-strip button,.overview .section-heading>.row-link{margin-left:auto}.comparison-key{display:flex;align-items:center;justify-content:flex-end;gap:8px;color:#48566b;font-size:13px}.comparison-key i{width:22px;height:3px;background:#9ca3af}.comparison-key i.current{background:#176afa}.overview-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.overview-cards strong{font-size:clamp(22px,2vw,32px)}.overview-cards em{display:inline-block;margin-left:8px;padding:3px 7px;border-radius:6px;font-style:normal;font-weight:650}.overview-cards .better{background:#e1f6e5;color:#13723e}.overview-cards .worse{background:#fff1e1;color:#9e520e}.overview-cards p,.overview-cards small{color:#596779}.overview-trends{display:grid;grid-template-columns:1.8fr 1fr;gap:14px}.overview-trends svg[role=img]{display:block;width:100%;font-size:11px;fill:#516079}.trend-empty{min-height:120px;display:grid;place-items:center;color:#687587}.overview .section-heading{justify-content:flex-start;flex-wrap:wrap;gap:12px}.overview .section-heading h2{margin:0}.overview .table-scroll{overflow:auto}@media(max-width:1050px){.overview-cards{grid-template-columns:repeat(2,1fr)}}@media(max-width:720px){.overview-trends,.overview-cards{grid-template-columns:1fr}}
 
 /* Shared controls for the cluster page and its baseline dialog. */
 .cluster-page {
@@ -228,3 +228,38 @@
 .gpu-trend-title [role=tooltip] { z-index: 2; line-height: 1.55; }
 .gpu-trend-title [role=tooltip] b { display: block; }
 .overview .formula-tip code { overflow-wrap: anywhere; }
+
+.gpu-controls{display:flex;flex-wrap:wrap;gap:6px 16px;margin:4px 0 10px}
+.gpu-controls label{display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer}
+.gpu-controls input{width:15px;height:15px;margin:0;accent-color:#202832}
+.gpu-trend{--gpu-baseline:#833e88}
+.comparison-key.gpu-key{justify-content:center}
+.gpu-key i:not(.current){height:0;background:none;border-top:2px dashed var(--gpu-baseline)}
+
+.gpu-plot{position:relative}
+.gpu-tooltip{position:absolute;z-index:5;pointer-events:none;box-sizing:border-box;padding:12px 14px;background:white;color:#182232;border:1px solid #dce2e9;border-radius:10px;box-shadow:0 5px 20px #162c471f;font-size:13px;font-variant-numeric:tabular-nums}
+.gpu-tooltip-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.gpu-tooltip-heading small{color:#677386}
+.gpu-tooltip dl{display:grid;grid-template-columns:1fr auto;gap:6px 10px;margin:9px 0 0;padding:9px 0 0;border-top:1px solid #e3e7eb}
+.gpu-tooltip dd{margin:0;text-align:right}
+.gpu-tooltip .gpu-current-label::before,.gpu-tooltip .gpu-baseline-label::before{content:'';display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:#176afa}
+.gpu-tooltip .gpu-baseline-label::before{background:var(--gpu-baseline)}
+.gpu-resource-row{display:contents}
+.gpu-positive{color:#267139}.gpu-negative{color:#b43c37}
+
+.queue-details{--queue-baseline:#ccd5e1;--queue-current:#507dd1}
+.queue-summary,.queue-metric-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.queue-summary{margin-bottom:12px}
+.queue-subtitle{margin:0;font-size:13px}
+.queue-legend{display:flex;flex:none;white-space:nowrap;gap:12px;color:#5c6675;font-size:12px}
+.queue-legend span::before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px;background:var(--queue-baseline)}
+.queue-legend span:last-child::before,.queue-bar-row:last-child i{background:var(--queue-current)}
+.queue-metric+.queue-metric{margin-top:18px}
+.queue-metric-heading{margin-bottom:6px;font-size:14px}
+.queue-metric-heading .better{color:#267139;font-weight:700}
+.queue-metric-heading .worse{color:#ad4929}
+.queue-metric-heading .steady{color:#596779}
+.queue-metric{display:grid;grid-template-columns:minmax(0,1fr) max-content;column-gap:12px;font-variant-numeric:tabular-nums}
+.queue-metric-heading{grid-column:1/-1}
+.queue-bar-row{display:grid;grid-template-columns:subgrid;grid-column:1/-1;align-items:center;padding:3px 0;text-align:right;font-size:13px}
+.queue-bar-row i{display:block;height:10px;border-radius:8px;background:var(--queue-baseline)}

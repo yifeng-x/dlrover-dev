@@ -364,3 +364,18 @@ def test_overview_prometheus_utilization_window(tmp_path, monkeypatch, platform)
     assert metrics["gpu_series"] == [55, None, 0, None]
     assert metrics["gpu_utilization"] == 27.5
     assert metrics["gpu_coverage"] == 50
+
+
+def test_gpu_resource_history_aligns_counts_and_preserves_missing():
+    from dlrover.dashboard.elastic.prometheus import PrometheusBenefits
+
+    series = [
+        dict(metric={"resource_stat": "allocated_gpus"},
+             values=[[100, "4"], [101, "0"], [102, "NaN"], [103, "9"]]),
+        dict(metric={"resource_stat": "queued_jobs"},
+             values=[[100.5, "2"], [101, "-1"], [102, "3"]]),
+    ]
+    body = dict(status="success", data=dict(resultType="matrix", result=series))
+    assert PrometheusBenefits._resource_samples(body, 100000, 1000, 3) == [
+        {"allocated_gpus": 4}, {"allocated_gpus": 0}, {"queued_jobs": 3},
+    ]

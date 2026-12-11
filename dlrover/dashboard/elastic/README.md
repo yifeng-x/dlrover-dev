@@ -95,5 +95,6 @@ MySQL 仅保存弹性事件、事件中的资源快照和任务生命周期/JCT�
 
 - 总览 `GET /api/v1/elastic/overview` 接收集群、资源池、Unix 秒 `start` 和 `end`。以完成时间归属左闭右开周期。实测 JCT 等于 finishTime 减 createdTime；排队 P50 使用 totalQueueTime（秒）。排队明细统计本期完成任务中发生等待的任务数和累计等待时长，接口缺少等待 GPU 数时显示空值。
 - 服务端通过 `DLROVER_GPU_UTILIZATION_URL` 兼容旧 GPU 接口。配置 `DLROVER_PROMETHEUS_URL` 后，集群总览和基线快照优先使用 Prometheus 的 `/api/v1/query_range`，按所选周期执行 `avg(avg by (instance, id) (npu_chip_info_hbm_utilization))`。统计范围为该数据源中的全部设备。周期均值取有效采样点的平均，缺失点为 null，覆盖率为有效点占比。未配置 Prometheus 和旧接口时使用模拟数据。
+- 趋势悬浮框可展示同一采样时刻的资源数量。使用 Prometheus 时，可将 `DLROVER_GPU_RESOURCE_QUERY` 设置为已部署的资源统计指标或 PromQL 表达式，查询范围须与使用率指标一致。结果以 `resource_stat` 标签区分 `total_gpus`、`allocated_gpus`、`running_jobs`、`queued_jobs`，每项返回一条非负整数时间序列。旧 GPU 接口可在响应中附带与 `gpu_series` 等长、逐项对齐的 `resource_series` 对象数组，对象使用上述四个字段。未采集的数量显示「暂无数据」。
 - 有效次数统计指定范围内 DLRover 执行完成且收益评估已采纳的调整计划。通过 ElasticJob 的 `low_code_platform_task_id` 标签关联平台 taskId；无唯一关联时只展示平台生命周期和排队信息。事件数据为已记录次数。
 - 基线预览与保存使用相同数据源和选定基线周期。快照内容在保存时发生变化会要求重新预览。高开平台暂未接入。
