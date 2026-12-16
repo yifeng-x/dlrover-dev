@@ -20,9 +20,8 @@ data:
   # For a real-job test with mocked platform data, see README.md (真实 ElasticJob).
   # DLROVER_LOW_CODE_MOCK: "true"
   # DLROVER_LOW_CODE_MOCK_BASELINE_START: "2026-11-25 09:00:00"
-  # DLROVER_LOW_CODE_MOCK_POOL: "A100 训练池"
-  # Set to the full low-code finished task endpoint before deployment.
-  DLROVER_LOW_CODE_FINISHED_TASK_URL: ""
+  # Shared low-code origin, including scheme and optional port.
+  DLROVER_LOW_CODE_BASE_URL: ""
   # Used for cluster utilization and task-level GPU history.
   DLROVER_PROMETHEUS_URL: http://prometheus.monitoring.svc.cluster.local:9090
   # DLROVER_MYSQL_SSL_CA: /etc/mysql-ca/ca.crt

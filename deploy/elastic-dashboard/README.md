@@ -14,7 +14,11 @@ docker build -f deploy/elastic-dashboard/Dockerfile \
 docker push YOUR_REGISTRY/dlrover/elastic-dashboard:0.1.0
 ```
 
-## 集群和资源池筛选选项
+## 低开平台和集群筛选
+
+设置 `DLROVER_LOW_CODE_BASE_URL: "https://platform.example.com"`，可带端口。完成任务和排队详情共用该地址，服务自动拼接接口路径。设置 `DLROVER_LOW_CODE_MOCK: "true"` 时两者同时使用模拟服务。
+
+页面暂时隐藏资源池选项，统一传入 `resource_pool=default`，任务统计覆盖集群内所有资源池。
 
 编辑 `elastic-dashboard-config` 的 `data.filter-options.yaml`，集群名和资源池名使用平台接口中的实际值。例如：
 
@@ -158,10 +162,9 @@ filter-options.yaml: |
 DLROVER_CLUSTER: "default"
 DLROVER_LOW_CODE_MOCK: "true"
 DLROVER_LOW_CODE_MOCK_BASELINE_START: "2026-11-25 09:00:00"
-DLROVER_LOW_CODE_MOCK_POOL: "A100 训练池"
 ```
 
-- 开启 mock 后默认访问 Dashboard 自身 8080 端口的低开测试接口。使用其他端口时，通过 `DLROVER_LOW_CODE_MOCK_URL` 设置完整测试接口地址。
+- 开启 mock 后默认访问 Dashboard 自身 8080 端口的低开测试接口。使用其他端口时，通过 `DLROVER_LOW_CODE_MOCK_URL` 设置模拟服务地址，例如 `http://127.0.0.1:8081`。
 - 修改集群名使其与 Master 上报值一致。设置基线开始时间后，本地低开模拟接口才可访问。
   示例生成两条普通调度任务，分别于 10:00 和 10:30 完成，排队 0 秒和 300 秒。
   选择当天 09:00–11:00 并确认该范围内没有弹性调整，预览并保存非弹性基线。
@@ -169,8 +172,8 @@ DLROVER_LOW_CODE_MOCK_POOL: "A100 训练池"
 - 真实任务沿用 Master 的事件和生命周期上报，提交时配置
   `DLROVER_ELASTIC_EVENT_URL`。模拟低开接口只为组件已记录成功完成且具有起止时间的
   ElasticJob 返回完成记录，使用平台任务 ID 或作业 UID、实际起止时间和资源池。
-  资源池缺失时使用示例配置的池，排队数据缺失时模拟 30 秒（最多为作业耗时）。
-  尚未同步到池的作业可先用「全部资源池」查看。等待 GPU 总数仍显示缺失。
+  资源池缺失时使用 default，排队数据缺失时模拟 30 秒（最多为作业耗时）。
+  等待 GPU 总数仍显示缺失。
 - 集群 GPU 使用率通过 `DLROVER_PROMETHEUS_URL` 查询 npu-exporter 上报的 `npu_chip_info_hbm_utilization`。
   任务页的实际 GPU 数仍依赖 `DLROVER_PROMETHEUS_URL` 和 Master 指标抓取。
   在 Master 使用 `DLROVER_SWANLAB_MOCK=true`、`DLROVER_SWANLAB_MOCK_FILE`
@@ -178,4 +181,4 @@ DLROVER_LOW_CODE_MOCK_POOL: "A100 训练池"
   [Master 配置、训练采样生成与手动触发步骤](../../docs/design/vertical-elastic-benefit-k8s-mock-test-cn.md)
 - 完成一次被采纳的调整并正常结束训练后，查询覆盖该事件和任务完成时间的当前周期。
   核对有效次数、任务明细中的调整记录和「弹性分析」中的同一事件，再刷新查看保存的基线。
-  接真实平台时关闭 `DLROVER_LOW_CODE_MOCK`，移除 mock 基线开始时间，并配置实际平台的 `DLROVER_LOW_CODE_FINISHED_TASK_URL`。
+  接真实平台时关闭 `DLROVER_LOW_CODE_MOCK`，移除 mock 基线开始时间，并配置实际平台的 `DLROVER_LOW_CODE_BASE_URL`。

@@ -11,8 +11,9 @@ from urllib.request import Request, urlopen
 from dlrover.python.common.log import default_logger as logger
 
 from .aggregate import aggregate_plan, execution_started, group_events
+from .filter_options import pool_filter
 from .jct import durations, statistics
-from .low_code import finished_tasks
+from .low_code import finished_tasks, queue_metrics
 from .store import StoreUnavailable, finite, seconds
 
 
@@ -120,6 +121,7 @@ def sync_platform_tasks(store, local, tasks):
 
 
 def period_metrics(service, cluster, pool, start, end, cutoff):
+    pool = pool_filter(pool)
     tasks = finished_tasks(cluster, pool, start, end)
     local = service.store.jobs(cluster=cluster)
     matches = sync_platform_tasks(service.store, local, tasks)
@@ -184,9 +186,8 @@ def period_metrics(service, cluster, pool, start, end, cutoff):
     )}
     waits = [t["queue_seconds"] for t in tasks if t["queue_seconds"] is not None]
     metrics.update(gpu_metrics(cluster, pool, start, end, service.prometheus))
-    metrics.update(queue_source="low_code", queue_p50_seconds=median(waits) if waits else None,
-                   queue=dict(jobs=sum(w > 0 for w in waits) if len(waits)==len(tasks) else None,
-                              waitMinutes=round(sum(waits)/60, 2) if len(waits)==len(tasks) else None, gpus=None),
+    metrics.update(queue_source="queue_info_metrics", queue_p50_seconds=median(waits) if waits else None,
+                   queue=queue_metrics(cluster, start, end),
                    effective_events=sum(a["effective"] for a in activity.values()))
     logger.info("Dashboard period metrics, cluster=%r, pool=%r, start=%s, end=%s, finished_jobs=%d "
                 "jct_samples=%d, queue_samples=%d, gpu_source=%s, effective_events=%d",

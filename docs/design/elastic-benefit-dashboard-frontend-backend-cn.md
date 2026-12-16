@@ -29,7 +29,7 @@ flowchart LR
 
 ## 2. 集群总览的查询和指标
 
-真实 API 模式使用半开区间 `[start,end)`。低开适配器将 Unix 时间转换为上海时区的 `YYYY-MM-DD HH:mm:ss`，通过 GET 发送 cluster、resource_pool、startDate、endDate。仅接受成功码 SUC0000 及数组 body，按 taskSource、集群、资源池和 **finishTime** 再次过滤，按 taskId 去重。跨日任务在完成的周期计入 JCT。最近 24 小时、最近 7 天和自定义范围共用这一规则。[低开适配器](../../dlrover/dashboard/elastic/low_code.py)
+真实 API 模式使用半开区间 `[start,end)`。低开适配器将周期转换为上海时区的自然日范围（`YYYY-MM-DD`，首尾均包含），通过 GET 发送 startDate、endDate 和可选的 clusterName。仅接受成功码 SUC0000 及数组 body，按 taskSource、集群、资源池和 **finishTime** 再次过滤，按集群和 taskId 去重。跨日任务在完成的周期计入 JCT。最近 24 小时、最近 7 天和自定义范围共用这一规则。[低开适配器](../../dlrover/dashboard/elastic/low_code.py)
 
 | 指标 | 当前值的计算 | 与基线比较及解释 |
 | --- | --- | --- |
@@ -100,7 +100,7 @@ flowchart LR
 
 ## 6. 联调、异常与验收
 
-浏览器演示模式从前端样例加载，基线保存在浏览器本地。验证 Master、数据库和真实 API 链路时应选择 API 模式，并仅模拟尚未对接的数据源。低开使用 DLROVER_LOW_CODE_FINISHED_TASK_URL；启用 DLROVER_LOW_CODE_MOCK=true 时切换到测试 URL。GPU 来源独立配置 DLROVER_GPU_UTILIZATION_URL，留空使用内部 mock；若已配置的接口调用失败，则返回依赖错误。模拟 GPU 值可以验证页面流程，无法证明集群实际利用率得到改善。
+浏览器演示模式从前端样例加载，基线保存在浏览器本地。验证 Master、数据库和真实 API 链路时应选择 API 模式，并仅模拟尚未对接的数据源。低开完成任务和排队详情共用 DLROVER_LOW_CODE_BASE_URL；启用 DLROVER_LOW_CODE_MOCK=true 时切换到测试 URL。GPU 来源独立配置 DLROVER_GPU_UTILIZATION_URL，留空使用内部 mock；若已配置的接口调用失败，则返回依赖错误。模拟 GPU 值可以验证页面流程，无法证明集群实际利用率得到改善。
 
 | 验收场景 | 预期及定位入口 |
 | --- | --- |

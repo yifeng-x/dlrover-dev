@@ -108,3 +108,39 @@ def test_unscoped_sync_uses_only_configured_clusters(monkeypatch, tmp_path):
     path.write_text("east: []\nwest: []\n")
     task_sync.synchronize(store, ("", "", ""), None, 900000)
     assert [call.args[0] for call in fetch.call_args_list] == ["east", "west"]
+
+
+@pytest.mark.parametrize("platform_offline", [False, True])
+def test_kubernetes_completion_independent_of_platform(tmp_path, monkeypatch, platform_offline):
+    from dlrover.dashboard.elastic import task_sync
+
+    store = EventStore(tmp_path / "jobs.db")
+    for uid in ("u", "missing"):
+        store.register(dict(job_uid=uid, namespace="train", cluster="c", job_type="ElasticJob",
+                            status="running", lifecycle_observed_at=2))
+    monkeypatch.setenv("DLROVER_CLUSTER", "c")
+
+    def fetch(*args):
+        if platform_offline:
+            raise StoreUnavailable("offline")
+        return [dict(platform_task_id=uid, schedule_type="弹性调度",
+                     submitted_at=1, completed_at=100, queue_seconds=0, resource_pool="A")
+                for uid in ("u", "missing")]
+
+    item = dict(metadata=dict(uid="u", name="job", creationTimestamp="1970-01-01T00:00:02Z"),
+                status=dict(phase="Succeeded", status=dict(conditions=[
+                    dict(type="Succeeded", status="True", lastTransitionTime="1970-01-01T00:01:30Z")
+                ])))
+    monkeypatch.setattr(task_sync, "finished_tasks", fetch)
+    monkeypatch.setattr(task_sync, "cluster_elasticjobs", lambda ns: {"items": [item]})
+    if platform_offline:
+        with pytest.raises(StoreUnavailable):
+            synchronize(store, ("c", "", ""), None, 900000)
+    else:
+        synchronize(store, ("c", "", ""), None, 900000)
+    jobs = {job["uid"]: job for job in store.jobs()}
+    assert jobs["missing"]["status"] == "running"
+    job = jobs["u"]
+    assert job["status"] == "completed"
+    assert job["completed_at"] == 90
+    assert job["platform_completed_at"] == (None if platform_offline else 100)

@@ -27,8 +27,10 @@ def reconcile(store, items, cluster, namespace, candidate_uids, now=None):
         if uid not in candidate_uids:
             continue
         seen.add(uid)
-        status = item.get("status", {})
-        conditions = status.get("conditions", [])
+        status = item.get("status") or {}
+        # ElasticJob embeds JobStatus under status.status alongside status.phase.
+        details = status.get("status") or status
+        conditions = details.get("conditions") or []
         completed = next((c for c in conditions if c.get("type") in ("Complete", "Succeeded")
                           and str(c.get("status")).lower() == "true"), None)
         failed = any(c.get("type") == "Failed" and str(c.get("status")).lower() == "true"
@@ -45,7 +47,7 @@ def reconcile(store, items, cluster, namespace, candidate_uids, now=None):
         updated = store.register(dict(job_uid=uid, job_name=meta["name"], cluster=cluster,
                             namespace=namespace, **classification, status=state,
                             submitted_at=timestamp(meta.get("creationTimestamp")),
-                            completed_at=timestamp(status.get("completionTime") or
+                            completed_at=timestamp(details.get("completionTime") or
                                 (completed or {}).get("lastTransitionTime")) if state == "completed" else None,
                             lifecycle_observed_at=now))
         logger.info("Reconciled job_uid=%s status=%s elasticity_enabled=%s updated=%s",

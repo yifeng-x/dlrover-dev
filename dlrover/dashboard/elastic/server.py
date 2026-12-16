@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from dlrover.python.common.log import default_logger as logger
 
-from .filter_options import filter_options
+from .filter_options import filter_options, pool_filter
 from .task_sync import TaskSync, sync_scope
 from . import mock_low_code
 from .baselines import preview
@@ -111,14 +111,18 @@ class Handler(BaseHTTPRequestHandler):
                     logger.warning("Dashboard filter-options unavailable: %s", exc)
                     return self.send_json(503, {"code": "FILTER_OPTIONS_UNAVAILABLE"})
                 return self.send_json(200, {"items": options})
-            if path == mock_low_code.PATH:
+            if path in (mock_low_code.PATH, mock_low_code.QUEUE_PATH):
                 self.operation = "mock-low-code-finished-tasks"
                 anchor = os.getenv("DLROVER_LOW_CODE_MOCK_BASELINE_START")
                 if not anchor:
                     return self.send_json(404, {"code": "NOT_FOUND"})
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 try:
-                    result = mock_low_code.finished_task_response(self.server.service, query, anchor)
+                    if path == mock_low_code.QUEUE_PATH:
+                        self.operation = "mock-low-code-queue"
+                        result = mock_low_code.queue_response(self.server.service, query, anchor)
+                    else:
+                        result = mock_low_code.finished_task_response(self.server.service, query, anchor)
                 except ValueError:
                     return self.send_json(422, {"code": "INVALID_FILTER"})
                 return self.send_json(200, result)
@@ -160,7 +164,10 @@ class Handler(BaseHTTPRequestHandler):
                 if any(k not in ("job_type", "cluster", "resource_pool") or len(v) != 1
                        or not v[0] or len(v[0]) > 512 for k, v in query.items()):
                     return self.send_json(422, {"code": "INVALID_FILTER"})
-                result = self.server.service.jobs(**{k: v[0] for k, v in query.items()})
+                filters = {k: v[0] for k, v in query.items()}
+                if "resource_pool" in filters and not pool_filter(filters["resource_pool"]):
+                    del filters["resource_pool"]
+                result = self.server.service.jobs(**filters)
                 return self.send_json(200, result)
             if path == "/api/v1/elastic/jct-statistics":
                 self.operation = "jct-statistics"

@@ -3,7 +3,7 @@ import {useTaskSync} from './useTaskSync';
 import FormulaTip from './FormulaTip';
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, Home, ClipboardList, CalendarDays, CircleX, CircleMinus, ArrowDownToLine, TrendingUp, BarChart3, Check, CircleCheck, Clock3, Info, Layers, RefreshCw, Search, Timer, TriangleAlert } from 'lucide-react';
-import { loadDashboard, loadJobs, type Mode } from './api';
+import { DEFAULT_POOL, loadDashboard, loadJobs, type Mode } from './api';
 import { type Dashboard, type ElasticEvent, type Job, clock, filteredEvents, finite, fmt, gainValue, jctValues, elapsedJct, isEffectiveEvent, dateTime, objectiveLabel } from './model';
 import Trend from './Trend';
 import BaselineEstimate from './BaselineEstimate';
@@ -23,18 +23,16 @@ export default function App() {
   const [mode,setMode] = useState<Mode>(() => new URLSearchParams(window.location.search).get('mode') === 'demo' ? 'demo' : 'api');
   const [masterJobs,setJobs] = useState<Job[]>([]), [chosenUid,setUid] = useState('');
   const jobs = masterJobs;
-  const [taskCluster,setTaskCluster]=useState(''), [taskPool,setTaskPool]=useState('');
+  const [taskCluster,setTaskCluster]=useState('');
   const elasticJobs=jobs.filter(j=>j.job_type==='ElasticJob');
   const [refresh,setRefresh] = useState(0);
   const options=useFilterOptions(mode==='api',refresh,tab);
   const clusters=mode==='api'?options.map(o=>o.cluster):[...new Set(elasticJobs.map(j=>j.cluster).filter(Boolean))];
   const cluster=clusters.includes(taskCluster)?taskCluster:'';
-  const scopedJobs=cluster?elasticJobs.filter(j=>j.cluster===cluster):elasticJobs;
-  const pools=mode==='api'?[...new Set(options.filter(o=>!cluster||o.cluster===cluster).flatMap(o=>o.resource_pools))]:[...new Set(scopedJobs.flatMap(j=>j.resource_pool?[j.resource_pool]:[]))];
-  const pool=pools.includes(taskPool)?taskPool:'';
+  const pool=DEFAULT_POOL;
   const scopeKey=JSON.stringify([mode,cluster,pool]);
   const [scoped,setScoped]=useState<{key:string;items:Job[];failed:boolean}|null>(null);
-  const needsScope=tab==='task' && !!(cluster||pool);
+  const needsScope=tab==='task' && !!cluster;
   const matchingJobs=needsScope ? (scoped?.key===scopeKey ? scoped.items : []) : elasticJobs;
   const visibleJobs=matchingJobs.filter(job=>clusters.includes(job.cluster));
   const [linkedUid,setLinkedUid]=useState('');
@@ -62,7 +60,7 @@ export default function App() {
   useEffect(() => {
     if(!needsScope)return;
     const controller=new AbortController();
-    const filters={job_type:'ElasticJob', ...(cluster && {cluster}), ...(pool && {resource_pool:pool})};
+    const filters={job_type:'ElasticJob', ...(cluster && {cluster}), resource_pool:pool};
     loadJobs(mode,controller.signal,filters).then(({items})=>{
       if(!controller.signal.aborted)setScoped({key:scopeKey,items,failed:false});
     }).catch(()=>{if(!controller.signal.aborted)setScoped({key:scopeKey,items:[],failed:true});});
@@ -85,15 +83,12 @@ export default function App() {
   const active = events.find(e => e.id===selected) ?? events[0];
   return <div className="shell">
     <aside className="sidebar"><a className="brand" href="#top">DLRover</a><nav><a href="#jct"><Home size={19}/>总览</a><a href="#top"><ClipboardList size={19}/>训练任务</a><a className="active" href="#analysis"><BarChart3 size={19}/>弹性分析</a><a href="#events"><CalendarDays size={19}/>事件记录</a></nav><div className="sidebar-footer"><span className="live-dot"/>弹性训练观测台<small>DLRover / Elastic Insights</small></div></aside>
-    <main id="top" className={tab==='cluster'?'cluster-page':'task-page'}><header><div><h1>弹性收益与事件 {tab==='task' && data && <Badge tone={data.job.status==='completed'?'green':'blue'}>{data.job.status==='completed'?<><Check size={12}/> 已完成</>:data.job.status==='running'?'运行中':data.job.status==='failed'?'失败':data.job.status==='cancelled'?'已取消':'生命周期未知'}</Badge>}</h1><p>{tab==='cluster'?'集群收益总览':data?.job.name ?? '选择训练作业'} <span className="muted">/ {data?.job.namespace ?? 'Elastic training observability'}</span></p></div><div className="header-right"><Badge tone={mode==='demo'?'blue':'neutral'}>{mode==='demo'?'示例数据 · 非真实采集':'API 数据'}</Badge><label className="mode-label">数据模式<select aria-label="数据模式" value={mode} onChange={e=>{setJobs([]);setLinkedUid('');setUid('');setTaskCluster('');setTaskPool('');setMode(e.target.value as Mode);}}><option value="demo">演示模式</option><option value="api">真实 API</option></select></label></div></header>
+    <main id="top" className={tab==='cluster'?'cluster-page':'task-page'}><header><div><h1>弹性收益与事件 {tab==='task' && data && <Badge tone={data.job.status==='completed'?'green':'blue'}>{data.job.status==='completed'?<><Check size={12}/> 已完成</>:data.job.status==='running'?'运行中':data.job.status==='failed'?'失败':data.job.status==='cancelled'?'已取消':'生命周期未知'}</Badge>}</h1><p>{tab==='cluster'?'集群收益总览':data?.job.name ?? '选择训练作业'} <span className="muted">/ {data?.job.namespace ?? 'Elastic training observability'}</span></p></div><div className="header-right"><Badge tone={mode==='demo'?'blue':'neutral'}>{mode==='demo'?'示例数据 · 非真实采集':'API 数据'}</Badge><label className="mode-label">数据模式<select aria-label="数据模式" value={mode} onChange={e=>{setJobs([]);setLinkedUid('');setUid('');setTaskCluster('');setMode(e.target.value as Mode);}}><option value="demo">演示模式</option><option value="api">真实 API</option></select></label></div></header>
     <div className="tabs page-tabs" role="tablist" aria-label="分析范围">{[['cluster','集群总览'],['task','弹性任务分析']].map(([key,label])=><button role="tab" aria-selected={tab===key} className={tab===key?'selected':''} key={key} onClick={()=>setTab(key)}>{label}</button>)}</div>
-    {tab==='cluster'?<Baselines key={mode} mode={mode} options={options} jobs={masterJobs} loadingJobs={loading && !jobs.length && !jobsFailed} jobsFailed={jobsFailed} onRefresh={()=>setRefresh(v=>v+1)} onJob={job=>{setLinkedUid(job.dlrover_uid??job.uid);setTaskCluster(job.cluster);setTaskPool(job.resource_pool??'');setUid(job.dlrover_uid??job.uid);setRange('all');setFilter('all');setQuery('');setTab('task');}}/>:<>
+    {tab==='cluster'?<Baselines key={mode} mode={mode} options={options} jobs={masterJobs} loadingJobs={loading && !jobs.length && !jobsFailed} jobsFailed={jobsFailed} onRefresh={()=>setRefresh(v=>v+1)} onJob={job=>{setLinkedUid(job.dlrover_uid??job.uid);setTaskCluster(job.cluster);setUid(job.dlrover_uid??job.uid);setRange('all');setFilter('all');setQuery('');setTab('task');}}/>:<>
     <div className="toolbar task-filters">
-      <label>集群<select value={cluster} disabled={!clusters.length} onChange={e=>{setLinkedUid('');setTaskCluster(e.target.value);setTaskPool('');setUid(uid);}}>
+      <label>集群<select value={cluster} disabled={!clusters.length} onChange={e=>{setLinkedUid('');setTaskCluster(e.target.value);setUid(uid);}}>
         <option value="">{clusters.length?"全部集群":"未配置集群"}</option>{clusters.map(c=><option key={c}>{c}</option>)}
-      </select></label>
-      <label>资源池<select value={pool} disabled={!pools.length} onChange={e=>{setLinkedUid('');setTaskPool(e.target.value);setUid(uid);}}>
-        <option value="">全部资源池</option>{pools.map(p=><option key={p}>{p}</option>)}
       </select></label>
       <label>作业<select aria-label="作业" value={uid} onChange={e=>{setLinkedUid('');setUid(e.target.value);}} disabled={!visibleJobs.length}>{!visibleJobs.length && <option value="">暂无作业</option>}{visibleJobs.map(j=><option key={j.uid} value={j.uid}>{j.name}</option>)}</select></label><label>事件记录范围<select value={range} onChange={e=>setRange(e.target.value)}><option value="all">全生命周期</option><option value="60">结束前 / 最近 1 小时</option><option value="10">结束前 / 最近 10 分钟</option></select></label><span className="toolbar-note">时区 Asia/Shanghai</span><button className="primary" onClick={refreshTask} disabled={loading || taskSync.status?.state==='running'}><RefreshCw size={15} className={loading?'spin':''}/>刷新</button></div>
     {mode==='api' && taskSync.status && <small className="task-sync-status" role="status">

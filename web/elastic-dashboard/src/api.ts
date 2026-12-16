@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { dashboardSchema, jobSchema } from './model';
 import { demoDashboard, demoJobs } from './demo';
 
+export const DEFAULT_POOL = 'default';
 export type Mode = 'demo' | 'api';
 export class RequestError extends Error {
   constructor(message: string, readonly formHint?: string) { super(message); }
@@ -30,8 +31,8 @@ export async function requestJson<T>(
 }
 
 export async function loadJobs(mode: Mode, signal: AbortSignal, filters: {job_type?:string;cluster?:string;resource_pool?:string} = {}) {
-  if (mode === 'demo') return {items:demoJobs.filter(j => (!filters.job_type || filters.job_type===j.job_type) && (!filters.cluster || filters.cluster===j.cluster) && (!filters.resource_pool || filters.resource_pool===j.resource_pool))};
-  const query=new URLSearchParams(filters).toString();
+  if (mode === 'demo') return {items:demoJobs.filter(j => (!filters.job_type || filters.job_type===j.job_type) && (!filters.cluster || filters.cluster===j.cluster) && (!filters.resource_pool || filters.resource_pool===DEFAULT_POOL || filters.resource_pool===j.resource_pool))};
+  const query=new URLSearchParams({resource_pool:DEFAULT_POOL,...filters}).toString();
   return requestJson('作业列表', '/api/v1/elastic/jobs'+(query?'?'+query:''), {signal}, body =>
     z.object({ items: z.array(jobSchema) }).parse(body));
 }

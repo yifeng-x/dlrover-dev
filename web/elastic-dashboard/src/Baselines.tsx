@@ -2,7 +2,7 @@ import {useEffect, useId, useRef, useState, type ReactNode} from 'react';
 import type {FilterOptions} from './useFilterOptions';
 import FormulaTip from './FormulaTip';
 import {Clock3, Cpu, Timer, Layers, TrendingUp, TrendingDown, Minus, X, RefreshCw, Info, type LucideIcon} from 'lucide-react';
-import {loadDashboard, requestJson, RequestError, type Mode} from './api';
+import {DEFAULT_POOL, loadDashboard, requestJson, RequestError, type Mode} from './api';
 import {demoJobs, demoDashboard} from './demo';
 import {change} from './Cluster';
 import './overview.css';
@@ -27,7 +27,7 @@ async function post(path:string, body:object):Promise<Snapshot>{
 
 function BaselineKindTip({comparison=false}:{comparison?:boolean}){
   return <FormulaTip label={comparison?'查看对比基线说明':'查看基线类型说明'}>
-    {comparison && <span>先选类型，再选择同一集群和资源池中保存的基线。基线周期可以早于当前分析周期。</span>}
+    {comparison && <span>先选类型，再选择同一集群中保存的基线。基线周期可以早于当前分析周期。</span>}
     <span><b>非弹性基线</b>　允许普通任务及明确关闭弹性的 ElasticJob；周期内有调整执行记录或开关待确认时无法创建。</span>
     <span><b>弹性基线</b>　周期内至少有一个任务明确开启弹性。开启后未触发调整的任务也计入该策略周期。</span>
   </FormulaTip>;
@@ -84,7 +84,7 @@ function CreateBaseline({demo,cluster,pool,start,end,initialKind,onClose,onSave}
         <X size={18} strokeWidth={1.7} aria-hidden="true"/>
       </button>
     </div>
-    <p>{cluster?cluster+' / ':''}{pool||'全部资源池'}{demo?' · 演示基线仅保存在当前浏览器':''}</p>
+    <p>{cluster}{demo?' · 演示基线仅保存在当前浏览器':''}</p>
     <form onChange={()=>{setPreview(null);setError('');}} onSubmit={e=>{e.preventDefault();void submit(false);}}>
     <fieldset disabled={busy}><legend>基线设置</legend>
     <label>基线名称<input required maxLength={512} value={name} onChange={e=>setName(e.target.value)} placeholder="例如 A100 关闭弹性对照测试"/></label>
@@ -112,7 +112,7 @@ function CreateBaseline({demo,cluster,pool,start,end,initialKind,onClose,onSave}
           <div><dt>GPU 监控覆盖率</dt><dd>{preview.metrics.gpu_coverage==null?'—':preview.metrics.gpu_coverage+'%'}</dd></div>
           <div><dt>JCT P50 / P95</dt><dd>{preview.metrics.p50_seconds==null?'—':minuteValue(preview.metrics.p50_seconds)} / {minutes(preview.metrics.p95_seconds)}</dd></div>
         </dl>
-        <div className="snapshot-note"><Info size={15}/>保存后固定本次指标与样本量，可在同一资源池复用。</div>
+        <div className="snapshot-note"><Info size={15}/>保存后固定本次指标与样本量，可在同一集群复用。</div>
       </>}
     </section></form>
     {error&&<p role="alert" className="error">{error}</p>}
@@ -147,7 +147,7 @@ function demoPreview(form:DemoForm):Snapshot{
   const {name,kind,start,end,resource_pool,strategy,cluster}=form;
   if(!(start>=0 && start<end && end<=demoEnd)) throw new Error('请选择演示统计截止时间前已结束的周期');
   if(!form.confirmed) throw new Error('请确认该周期的弹性配置');
-  const scoped=demoJobs.filter(j=>j.cluster===cluster && (!resource_pool || j.resource_pool===resource_pool));
+  const scoped=demoJobs.filter(j=>j.cluster===cluster);
   const jobs=scoped.filter(j=>j.submitted_at>=start && j.submitted_at<end);
   const preset=exampleBaselines(resource_pool).find(b=>b.start===start && b.end===end);
   if(!jobs.length && !preset) throw new Error('该周期没有演示样本，请选择当前演示周期或已有基线的完整周期');
@@ -412,11 +412,10 @@ function OverviewMetric({title,tip,icon:Icon,before,current,delta=null,deltaUnit
 type Props={mode:Mode;options:FilterOptions;jobs:Job[];loadingJobs:boolean;jobsFailed:boolean;onRefresh:()=>void;onJob:(job:Job)=>void};
 export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRefresh,onJob}:Props){
   const demo=mode==='demo';
-  const [clusterChoice,setCluster]=useState(''),[poolChoice,setPool]=useState('');
+  const [clusterChoice,setCluster]=useState('');
   const clusters=demo?[...new Set(jobs.map(j=>j.cluster).filter(Boolean))]:options.map(o=>o.cluster);
   const cluster=clusters.includes(clusterChoice)?clusterChoice:clusters[0]??'';
-  const configuredPools=demo?undefined:options.find(o=>o.cluster===cluster)?.resource_pools??[];
-  const pool=!configuredPools||configuredPools.includes(poolChoice)?poolChoice:'';
+  const pool=DEFAULT_POOL;
   const [now,setNow]=useState(()=>demo?demoEnd:Math.floor(Date.now()/1000));
   const [range,setRange]=useState('24'),[from,setFrom]=useState(local(now-day)),[to,setTo]=useState(local(now));
   const [items,setItems]=useState<Snapshot[]>([]),[selected,setSelected]=useState(''),[open,setOpen]=useState(false);
@@ -436,7 +435,7 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
     setItems([]);setSelected('');setError('');setLoadingList(!!cluster);
     function apply(rows:Snapshot[]){
       if(c.signal.aborted)return;
-      const sorted=rows.filter(b=>b.kind===kind && (!pool || b.resource_pool===pool))
+      const sorted=rows.filter(b=>b.kind===kind && b.resource_pool===pool)
         .sort((a,b)=>b.end-a.end || b.cutoff-a.cutoff || a.id.localeCompare(b.id));
       setItems(sorted);
       const saved=localStorage.getItem(selectionKey)??localStorage.getItem(key)??(!demo?localStorage.getItem(key.slice(4)):null);
@@ -466,7 +465,7 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
   const start=range==='custom'?epoch(from):now-Number(range)*3600,end=range==='custom'?epoch(to):now;
   const valid=Number.isFinite(start)&&Number.isFinite(end)&&start<end;
   const scoped=jobs.filter(j=>j.cluster===cluster);
-  const demoRows=scoped.filter(j=>(!pool||j.resource_pool===pool)&&j.submitted_at!=null&&j.submitted_at>=start&&j.submitted_at<end);
+  const demoRows=scoped.filter(j=>j.submitted_at!=null&&j.submitted_at>=start&&j.submitted_at<end);
   const samples=demoRows.flatMap(j=>j.status==='completed'&&j.actual_seconds!=null?[j.actual_seconds]:[]);
   const localMean=samples.length?samples.reduce((a,b)=>a+b,0)/samples.length:null;
   const baseline=items.find(b=>b.id===selected),base=baseline?.metrics;
@@ -497,8 +496,7 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
     }
   }
   if(demo){
-    const markerJobs=scoped.filter(j=>!pool||j.resource_pool===pool);
-    for(const j of markerJobs) addScaling(j.name,demoDashboard(j.uid).events.filter(e=>e.execution_status==='completed'));
+    for(const j of scoped) addScaling(j.name,demoDashboard(j.uid).events.filter(e=>e.execution_status==='completed'));
   }else{
     for(const [uid,a] of Object.entries(activity)) addScaling(a?.name??uid,a?.scaling_records??a?.effective_records??[]);
   }
@@ -514,8 +512,7 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
   const period=(a:number,b:number)=>local(a).slice(5).replace('T',' ')+' – '+local(b).slice(5).replace('T',' ');
   const visible=rows.filter(j=>filter==='all'||(filter==='adjusted'?(activity[j.uid]?.adjusted||activity[j.uid]?.failed_attempts):activity[j.uid]?.effective));
   return <div className="overview">
-    <section className="cluster-filters"><label>集群<select value={cluster} disabled={!clusters.length} onChange={e=>{setCluster(e.target.value);setPool('');}}>{!clusters.length&&<option value="">未配置集群</option>}{clusters.map(c=><option key={c}>{c}</option>)}</select></label>
-    <label>资源池<select value={pool} onChange={e=>setPool(e.target.value)}><option value="">全部资源池</option>{(configuredPools??[...new Set([pool,...scoped.concat(rows).flatMap(j=>j.resource_pool?[j.resource_pool]:[])].filter(Boolean))]).map(p=><option key={p}>{p}</option>)}</select></label>
+    <section className="cluster-filters"><label>集群<select value={cluster} disabled={!clusters.length} onChange={e=>{setCluster(e.target.value);}}>{!clusters.length&&<option value="">未配置集群</option>}{clusters.map(c=><option key={c}>{c}</option>)}</select></label>
     <div className="range-field" role="group" aria-label="时间范围"><span>时间范围</span><div className="tabs">{[['24','最近24小时'],['168','最近7天'],['custom','自定义范围']].map(([k,v])=><button key={k} className={range===k?'selected':''} aria-pressed={range===k} onClick={()=>setRange(k)}>{v}</button>)}</div></div>
     {range==='custom'&&<div className="range-dates"><label>从<input aria-label="开始时间" type="datetime-local" value={from} onChange={e=>setFrom(e.target.value)}/></label><label>至<input aria-label="结束时间" type="datetime-local" value={to} onChange={e=>setTo(e.target.value)}/></label></div>}
     <button className="primary" disabled={!valid||!cluster} onClick={()=>{setNow(demo?demoEnd:Math.floor(Date.now()/1000));onRefresh();}}>查询</button></section>
@@ -524,10 +521,10 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
     <div className="kind-caption"><label htmlFor="comparison-kind">对比基线类型</label><BaselineKindTip comparison/></div>
     <select id="comparison-kind" value={kind} onChange={e=>chooseKind(e.target.value)}>{Object.entries(names).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>
     {items.length>0 ? <label>可选基线<select value={selected} onChange={e=>choose(e.target.value)}>
-      {items.map(b=><option key={b.id} value={b.id}>{b.name} · {!pool && (b.resource_pool||'全部资源池')+' · '}{period(b.start,b.end)}</option>)}
-    </select></label> : <span role="status">{loadingList?'正在加载基线…':error||(!cluster?'请先在 ConfigMap 中配置集群':'当前集群和资源池暂无此类型的基线，请创建基线。')}</span>}
+      {items.map(b=><option key={b.id} value={b.id}>{b.name} · {period(b.start,b.end)}</option>)}
+    </select></label> : <span role="status">{loadingList?'正在加载基线…':error||(!cluster?'请先在 ConfigMap 中配置集群':'当前集群暂无此类型的基线，请创建基线。')}</span>}
     {error&&<button type="button" onClick={()=>setRefreshList(n=>n+1)}>重试</button>}
-    <span>{pool||'全部资源池'}</span>{baseline&&<span>基线周期 {period(baseline.start,baseline.end)}</span>}{valid&&<span>当前周期 {period(start,end)}</span>}
+    {baseline&&<span>基线周期 {period(baseline.start,baseline.end)}</span>}{valid&&<span>当前周期 {period(start,end)}</span>}
     <button className="primary" aria-haspopup="dialog" disabled={!cluster} onClick={()=>setOpen(true)}>创建基线</button></section>
     <div className="overview-cards">
       <OverviewMetric title="平均 JCT" icon={Clock3} tip={{
@@ -549,7 +546,7 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
       }}
         before={minutes(base?.queue_p50_seconds)} current={minutes(queue)} deltaUnit=" 分钟" delta={queue!=null&&base?.queue_p50_seconds!=null?(queue-base.queue_p50_seconds)/60:null} lower/>
       <OverviewMetric title="有效弹性总次数" icon={Layers} tip={{
-        指标含义:'所选集群和资源池在周期内发生、执行完成且调整前收益评估通过或探索评估已采纳的 DLRover 弹性事件。',
+        指标含义:'所选集群在周期内发生、执行完成且调整前收益评估通过或探索评估已采纳的 DLRover 弹性事件。',
         计算公式:'总次数 = 各任务的有效调整次数之和。一次调整的多个阶段合计 1 次。例如，同一任务先扩容、后缩容，两次调整均有效时计 2 次。记录不完整时只计已确认事件，无法确认时显示「—」。',
         作用:'了解有效调整的频次，并通过「查看有效任务」定位发生调整的任务。',
       }}
@@ -560,11 +557,11 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
     <div className="overview-trends"><GpuTrend markers={markers} baselineLabel={baseline?names[baseline.kind]:'对比基线'} real={demo?undefined:{resources:remote?.metrics.resource_series,mockLabel:mockGpuPeriods && mockGpuPeriods+'模拟数据',current:remote?.metrics.gpu_series??[],baseline:base?.gpu_series??[]}} current={gpu} baseline={base?.gpu_utilization??null} start={start} end={end}/><section className="panel queue-details">
       <h2>集群排队详情</h2>
       <div className="queue-summary">
-        <p className="muted queue-subtitle">{demo?'周期结束时仍在排队的任务':'周期内已完成任务的排队记录'}</p>
+        <p className="muted queue-subtitle">{demo?'周期结束时仍在排队的任务':'按北京时间自然日统计'}</p>
         <div className="queue-legend"><span>对比基线</span><span>当前周期</span></div>
       </div>
       {([['jobs','集群排队任务数','个'],['waitMinutes','排队总时长','分钟'],['gpus','排队等待总 GPU 数','张']] as const).map(([key,label,unit])=>{
-        const previous=(demo||base?.queue_source==='low_code'?base?.queue?.[key]:null)??null;
+        const previous=(demo||base?.queue_source===remote?.metrics.queue_source?base?.queue?.[key]:null)??null;
         const current=currentQueue?.[key]??null;
         const delta=change(previous,current);
         const maximum=Math.max(previous??0,current??0);

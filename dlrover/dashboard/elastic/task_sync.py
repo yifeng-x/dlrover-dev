@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from dlrover.python.common.log import default_logger as logger
 
-from .filter_options import filter_options
+from .filter_options import filter_options, pool_filter
 from .low_code import finished_tasks
 from .overview import sync_platform_tasks
 from .kubernetes_jobs import cluster_elasticjobs, local_cluster_name, reconcile
@@ -22,7 +22,7 @@ def sync_scope(params):
         day = int(day)
         if not 0 <= day <= time.time() // 86400:
             raise ValueError("Invalid history day")
-    return cluster, pool, day
+    return cluster, pool_filter(pool), day
 
 
 def synchronize(store, scope, previous, now):
@@ -33,19 +33,20 @@ def synchronize(store, scope, previous, now):
     for name in clusters:
         jobs = store.jobs(cluster=name)
         start = max(0, previous - 300 if previous is not None else now - 86400)
+        platform_synced = False
         try:
             tasks = finished_tasks(name, pool, start, now)
             if day != "" and day * 86400 < start:
                 tasks += finished_tasks(name, pool, day * 86400, min(start, (day + 1) * 86400))
             sync_platform_tasks(store, jobs, tasks)
+            platform_synced = True
         except Exception:
             logger.exception("Platform task synchronization failed cluster=%r pool=%r", name, pool)
             incomplete = True
-            continue
         if name != local_cluster:
             continue
         running = [j for j in store.jobs(cluster=name, job_type="ElasticJob")
-                   if j["status"] == "running" and j.get("platform_completed_at") is None
+                   if j["status"] == "running"
                    and (not pool or j.get("resource_pool") == pool)]
         for namespace in sorted({j["namespace"] for j in running}):
             try:
@@ -55,6 +56,10 @@ def synchronize(store, scope, previous, now):
                 if not isinstance(items, list) or result.get("metadata", {}).get("continue"):
                     raise ValueError("Incomplete Kubernetes list")
                 candidates = {j["uid"] for j in running if j["namespace"] == namespace}
+                if not platform_synced:
+                    # A missing CR may already have finished on the platform.
+                    # Only apply states we can observe directly during an outage.
+                    candidates.intersection_update(item["metadata"]["uid"] for item in items)
                 reconcile(store, items, name, namespace, candidates, now=observed)
             except Exception:
                 logger.exception("Task reconciliation failed cluster=%r namespace=%r", name, namespace)

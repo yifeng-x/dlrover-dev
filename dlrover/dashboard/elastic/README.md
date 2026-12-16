@@ -91,9 +91,9 @@ MySQL 仅保存弹性事件、事件中的资源快照和任务生命周期/JCT�
 
 ### 集群总览与基线指标
 
-在服务端配置 `DLROVER_LOW_CODE_FINISHED_TASK_URL=http://<平台地址>/api/metrics-manage/v1/finished-task-list`。服务通过 GET 传入 `cluster`、`resource_pool`、`startDate` 和 `endDate`，时间按北京时间格式化为 `YYYY-MM-DD HH:mm:ss`。低开平台的 `scheduleType` 决定任务类型：弹性调度对应 `ElasticJob`，普通调度对应 `Common`。集群总览统计两类任务，弹性任务分析仅展示 ElasticJob（含关闭弹性的 ElasticJob）。仅处理成功响应中的 low_code 记录，按集群和任务 ID 去重。平台故障时总览提示暂不可用；基线预览和保存均需要成功取数。
+在服务端配置 `DLROVER_LOW_CODE_BASE_URL=https://<平台域名>`。服务自动拼接 `/api/metrics-manage/v1/finished-task-list` 和 `/api/metrics-manage/v1/queue-info-metrics`，两者均由 `DLROVER_LOW_CODE_MOCK` 切换。服务通过 GET 传入必填的 `startDate`、`endDate`（北京时间 `YYYY-MM-DD`，首尾日期均包含）和可选的 `clusterName`。看板前端暂时传入 `resource_pool=default`，按集群查询全部资源池，基线以 `default` 保存和匹配。低开平台的 `scheduleType` 决定任务类型：弹性调度对应 `ElasticJob`，普通调度对应 `Common`。集群总览统计两类任务，弹性任务分析仅展示 ElasticJob（含关闭弹性的 ElasticJob）。仅处理成功响应中的 low_code 记录，按集群和任务 ID 去重。平台故障时总览提示暂不可用；基线预览和保存均需要成功取数。
 
-- 总览 `GET /api/v1/elastic/overview` 接收集群、资源池、Unix 秒 `start` 和 `end`。以完成时间归属左闭右开周期。实测 JCT 等于 finishTime 减 createdTime；排队 P50 使用 totalQueueTime（秒）。排队明细统计本期完成任务中发生等待的任务数和累计等待时长，接口缺少等待 GPU 数时显示空值。
+- 总览 `GET /api/v1/elastic/overview` 接收集群、资源池、Unix 秒 `start` 和 `end`。以完成时间归属左闭右开周期。实测 JCT 等于 finishTime 减 createdTime；排队 P50 使用 totalQueueTime（秒）。排队详情通过 GET 查询同目录的 `queue-info-metrics`。按北京时间将周期转换为首尾均包含的自然日，传入 `startDate`、`endDate` 和 `clusterName`，覆盖集群全部资源池。任务数取 `queueTaskCount`，普通和弹性调度的时长（按分钟）及 GPU 数分别相加。查询失败或无匹配记录时详情显示空值。
 - 服务端通过 `DLROVER_GPU_UTILIZATION_URL` 兼容旧 GPU 接口。配置 `DLROVER_PROMETHEUS_URL` 后，集群总览和基线快照优先使用 Prometheus 的 `/api/v1/query_range`，按所选周期执行 `avg(avg by (instance, id) (npu_chip_info_hbm_utilization))`。统计范围为该数据源中的全部设备。周期均值取有效采样点的平均，缺失点为 null，覆盖率为有效点占比。未配置 Prometheus 和旧接口时使用模拟数据。
 - 趋势悬浮框可展示同一采样时刻的资源数量。使用 Prometheus 时，集群 GPU 总数按 `job="npu-exporter"` 的 HBM 指标中可见的 `(instance, id)` 去重计数，已分配 GPU 数量在相同范围内额外筛选 `pod_name!=""`。有设备上报且无业务 Pod 绑定时已分配数为 0，无采样时显示「暂无数据」。任务数可将 `DLROVER_GPU_RESOURCE_QUERY` 设置为已部署的资源统计指标或 PromQL 表达式，查询范围须与使用率指标一致。结果以 `resource_stat` 标签区分 `running_jobs` 和 `queued_jobs`，每项返回一条非负整数时间序列。旧 GPU 接口可在响应中附带与 `gpu_series` 等长、逐项对齐的 `resource_series` 对象数组，对象可包含 `total_gpus`、`allocated_gpus`、`running_jobs`、`queued_jobs`。未采集的数量显示「暂无数据」。
 - 有效次数统计指定范围内 DLRover 执行完成且收益评估已采纳的调整计划。通过 ElasticJob 的 `low_code_platform_task_id` 标签关联平台 taskId；无唯一关联时只展示平台生命周期和排队信息。事件数据为已记录次数。

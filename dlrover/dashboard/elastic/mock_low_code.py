@@ -1,13 +1,31 @@
 """Low-code HTTP fixture for exercising the dashboard with real Master reports."""
 import os
-from datetime import datetime
+from collections import defaultdict
+from datetime import datetime, timedelta
 
 from .filter_options import filter_options
 from .kubernetes_jobs import local_cluster_name
-from .low_code import FORMAT, ZONE, timestamp
+from .low_code import FINISHED_PATH as PATH, FORMAT, QUEUE_PATH, ZONE, timestamp
 from .store import StoreUnavailable, finite
 
-PATH = "/api/metrics-manage/v1/finished-task-list"
+
+
+def queue_response(service, query, baseline_start):
+    response = finished_task_response(service, query, baseline_start)
+    groups = defaultdict(list)
+    for row in response["body"]:
+        groups[row["clusterName"]].append(row)
+    response["body"] = [
+        dict(
+            clusterName=cluster,
+            queueTaskCount=sum(row["totalQueueTime"] > 0 for row in rows),
+            commonQueueTotalDuration=sum(row["totalQueueTime"] for row in rows
+                                         if row["scheduleType"] == "普通调度") / 60,
+            elasticQueueTotalDuration=sum(row["totalQueueTime"] for row in rows
+                                          if row["scheduleType"] == "弹性调度") / 60,
+        ) for cluster, rows in groups.items()
+    ]
+    return response
 
 
 def finished_task_response(service, query, baseline_start):
@@ -17,12 +35,13 @@ def finished_task_response(service, query, baseline_start):
             raise ValueError("Missing or duplicate parameter")
         return values[0]
 
-    cluster = parameter("cluster")
-    pool = parameter("resource_pool")
-    start = timestamp(parameter("startDate"))
-    end = timestamp(parameter("endDate"))
-    if not cluster or start is None or end is None or end < start:
+    cluster = parameter("clusterName") if "clusterName" in query else ""
+    start_date = datetime.strptime(parameter("startDate"), "%Y-%m-%d")
+    end_date = datetime.strptime(parameter("endDate"), "%Y-%m-%d")
+    if end_date < start_date:
         raise ValueError("Invalid scope")
+    start = start_date.replace(tzinfo=ZONE).timestamp()
+    end = (end_date + timedelta(days=1)).replace(tzinfo=ZONE).timestamp()
 
     anchor = timestamp(baseline_start)
     if anchor is None:
@@ -31,17 +50,21 @@ def finished_task_response(service, query, baseline_start):
     response = dict(returnCode="SUC0000", errorMsg=None, body=rows)
     local = local_cluster_name()
     allowed = [local] if local else [item["cluster"] for item in filter_options()]
-    if cluster not in allowed:
-        return response
-    fixture_pool = os.getenv("DLROVER_LOW_CODE_MOCK_POOL", "mock-pool")
+    for name in allowed:
+        if not cluster or cluster == name:
+            rows.extend(_cluster_tasks(service, name, start, end, anchor))
+    return response
+
+
+def _cluster_tasks(service, cluster, start, end, anchor):
+    rows = []
+    fixture_pool = os.getenv("DLROVER_LOW_CODE_MOCK_POOL", "default")
     now = service.clock()
 
     def wall_time(seconds):
         return datetime.fromtimestamp(seconds, ZONE).strftime(FORMAT)
 
     def add(task_id, name, task_pool, schedule, submitted, finished, queue):
-        if pool and pool != task_pool:
-            return
         if not (finite(submitted) and finite(finished) and 0 <= submitted <= finished <= now):
             return
         if not start <= int(finished) < end:
@@ -65,4 +88,4 @@ def finished_task_response(service, query, baseline_start):
         add(job.get("platform_task_id") or job["uid"], job["name"],
             job.get("resource_pool") or fixture_pool, "弹性调度",
             job["submitted_at"], job["completed_at"], job.get("queue_seconds"))
-    return response
+    return rows

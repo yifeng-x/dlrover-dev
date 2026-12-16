@@ -44,3 +44,8 @@ def filter_options():
     )
     logger.debug("Dashboard filter-options items=%r", options)
     return options
+
+
+def pool_filter(pool):
+    """The dashboard sends default while resource pool selection is hidden."""
+    return "" if pool == "default" else pool

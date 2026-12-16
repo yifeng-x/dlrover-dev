@@ -96,14 +96,20 @@ def test_finished_task_contract_and_aggregation(tmp_path, monkeypatch):
     def get(request, timeout):
         assert request.get_method() == "GET"
         parts = urlsplit(request.full_url)
+        if parts.path == "/api/metrics-manage/v1/queue-info-metrics":
+            assert parse_qs(parts.query) == dict(
+                clusterName=["cluster01"], startDate=["2026-11-25"], endDate=["2026-11-25"])
+            row = dict(clusterName="cluster01", queueTaskCount=23,
+                       commonQueueTotalDuration=13.83, elasticQueueTotalDuration=11.98,
+                       commonQueueGpuCount=13, elasticQueueGpuCount=18)
+            data = dict(returnCode="SUC0000", body=[dict(row, clusterName="other"), row])
+            return io.BytesIO(json.dumps(data).encode())
         assert parts.path == "/api/metrics-manage/v1/finished-task-list"
         assert parse_qs(parts.query, keep_blank_values=True) == dict(
-            cluster=["cluster01"], resource_pool=[""], startDate=["2026-11-25 16:45:00"],
-            endDate=["2026-11-25 18:00:00"])
+            clusterName=["cluster01"], startDate=["2026-11-25"], endDate=["2026-11-25"])
         return io.BytesIO(json.dumps(response).encode())
 
-    monkeypatch.setenv("DLROVER_LOW_CODE_FINISHED_TASK_URL",
-                       "http://platform/api/metrics-manage/v1/finished-task-list")
+    monkeypatch.setenv("DLROVER_LOW_CODE_BASE_URL", "http://platform/")
     monkeypatch.setattr("dlrover.dashboard.elastic.low_code.urlopen", get)
     store = EventStore(tmp_path / "tasks.db")
     store.register(dict(job_uid="dl-2", cluster="cluster01", platform_type="low_code",
@@ -115,7 +121,7 @@ def test_finished_task_contract_and_aggregation(tmp_path, monkeypatch):
     metrics = period["metrics"]
     assert metrics["mean_seconds"] == 2881
     assert metrics["queue_p50_seconds"] == 48
-    assert metrics["queue"] == dict(jobs=2, waitMinutes=1.6, gpus=None)
+    assert metrics["queue"] == dict(jobs=23, waitMinutes=25.81, gpus=31)
     assert metrics["gpu_source"] == "mock"
     assert [j["job_type"] for j in period["jobs"]] == ["Common", "ElasticJob"]
     assert [j["dlrover_uid"] for j in period["jobs"]] == [None, "dl-2"]
@@ -203,8 +209,9 @@ def test_real_api_with_mock_platform_and_master_records(tmp_path, monkeypatch, m
         base = f"http://127.0.0.1:{server.server_port}"
         endpoint = base + mock_low_code.PATH
         monkeypatch.setenv("DLROVER_LOW_CODE_MOCK", str(mock_mode).lower())
-        monkeypatch.setenv("DLROVER_LOW_CODE_FINISHED_TASK_URL", "" if mock_mode else endpoint)
-        monkeypatch.setenv("DLROVER_LOW_CODE_MOCK_URL", endpoint if mock_mode else "")
+        monkeypatch.setenv("DLROVER_LOW_CODE_BASE_URL", "http://unused.invalid" if mock_mode else base)
+        monkeypatch.setenv("DLROVER_LOW_CODE_MOCK_URL", base if mock_mode else "")
+        monkeypatch.setenv("DLROVER_LOW_CODE_QUEUE_INFO_URL", "http://unused.invalid")
 
         def api(path, body=None):
             req = Request(base + "/api/v1/elastic/" + path,
@@ -239,6 +246,8 @@ def test_real_api_with_mock_platform_and_master_records(tmp_path, monkeypatch, m
             api("job-snapshots", dict(job, status="completed", completed_at=anchor+14000,
                                       lifecycle_observed_at=anchor+14001))
             assert api(overview + "&resource_pool=B")["jobs"] == []
+            assert api(overview + "&resource_pool=default")["jobs"] == api(overview)["jobs"]
+            assert api("jobs?resource_pool=default") == api("jobs")
             result = api(overview + "&resource_pool=A")
             task, = result["jobs"]
             assert (task["platform_task_id"], task["dlrover_uid"]) == ("platform-123", "master-uid")
@@ -399,3 +408,43 @@ def test_gpu_resource_history_aligns_counts_and_preserves_missing():
     assert PrometheusBenefits._resource_samples(body, 100000, 1000, 3, {"allocated_gpus", "queued_jobs"}) == [
         {"allocated_gpus": 4}, {"allocated_gpus": 0}, {"queued_jobs": 3},
     ]
+
+
+def test_queue_calendar_dates_and_missing_data(monkeypatch):
+    from dlrover.dashboard.elastic.low_code import queue_metrics, timestamp
+
+    def fetch(url, params):
+        assert url == "https://platform/queue-info-metrics"
+        assert params == dict(startDate="2026-11-01", endDate="2026-11-30", clusterName="c")
+        return [dict(clusterName="c", queueTaskCount=0, commonQueueGpuCount=0,
+                     elasticQueueGpuCount=0, commonQueueTotalDuration=0)]
+
+    monkeypatch.setenv("DLROVER_LOW_CODE_QUEUE_INFO_URL", "https://platform/queue-info-metrics")
+    monkeypatch.setattr("dlrover.dashboard.elastic.low_code._platform_rows", fetch)
+    start = timestamp("2026-11-01 00:00:00")
+    end = timestamp("2026-12-01 00:00:00")
+    assert queue_metrics("c", start, end) == dict(jobs=0, waitMinutes=None, gpus=0)
+
+
+def test_finished_tasks_optional_cluster_and_local_filters(monkeypatch):
+    from io import BytesIO
+    from urllib.parse import parse_qs, urlsplit
+
+    from dlrover.dashboard.elastic.low_code import finished_tasks, timestamp
+
+    def fetch(request, timeout):
+        assert request.get_method() == "GET"
+        assert parse_qs(urlsplit(request.full_url).query, keep_blank_values=True) == {
+            "tenant": ["test"], "startDate": ["2026-11-01"], "endDate": ["2026-11-30"],
+        }
+        row = dict(taskId="1", taskSource="low_code", resourcePool="A",
+                   clusterName="c1", finishTime="2026-11-01 12:00:00")
+        rows = [row, dict(row, clusterName="c2"), dict(row, taskId="2", resourcePool="B"),
+                dict(row, taskId="3", finishTime="2026-11-01 11:59:59")]
+        return BytesIO(json.dumps(dict(returnCode="SUC0000", body=rows)).encode())
+
+    monkeypatch.setenv("DLROVER_LOW_CODE_MOCK", "false")
+    monkeypatch.setenv("DLROVER_LOW_CODE_FINISHED_TASK_URL", "http://platform/finished-task-list?tenant=test")
+    monkeypatch.setattr("dlrover.dashboard.elastic.low_code.urlopen", fetch)
+    tasks = finished_tasks("", "A", timestamp("2026-11-01 12:00:00"), timestamp("2026-12-01 00:00:00"))
+    assert [task["cluster"] for task in tasks] == ["c1", "c2"]
