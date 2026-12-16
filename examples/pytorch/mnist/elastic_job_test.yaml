@@ -4,8 +4,8 @@ kind: ElasticJob
 metadata:
   name: mnist-test01
   namespace: dlrover
-  annotations:
-    training_elastic_mode: "ucp"
+#  annotations:
+#    training_elastic_mode: "ucp"
 
 spec:
   distributionStrategy: AllreduceStrategy
@@ -15,7 +15,7 @@ spec:
     dlrover-master:
       template:
         spec:
-          restartPolicy: Always
+          restartPolicy: Never
           # nodeSelector:
           #   allow-elasticjob-schedule: "true"
           serviceAccount: dlrover-controller-manager
@@ -28,13 +28,16 @@ spec:
             - command:
               - /bin/bash
               - -c
-              - "cd /nas/code/dev/my-repository/test/dlrover-test && \
+              - "cd /nas/code/dev/my-repository/dlrover-dev/dlrover-dev && \
                  pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple && \
                  pip uninstall dlrover -y && \
+                 pip install prometheus_client && \
                  pip install --no-cache-dir -e . && \
                  python -m dlrover.python.master.main --platform pyk8s \
+                  --cluster_name dev-test \
                   --namespace dlrover \
                   --job_name mnist-test01 \
+                  --elastic_dimension horizontal \
                   --port 50001"
               env:
               - name: POD_IP
@@ -60,7 +63,7 @@ spec:
                 - name: pvc-nas
                   mountPath: /nas
     worker:
-      replicas: 4
+      replicas: 2
       template:
         spec:
           restartPolicy: Always
@@ -98,14 +101,14 @@ spec:
               command:
                 - /bin/bash
                 - -lc
-                - "cd /nas/code/dev/my-repository/test/dlrover-test && \
+                - "cd /nas/code/dev/my-repository/dlrover-dev/dlrover-dev && \
                   pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple && \
                   pip uninstall dlrover -y && \
                   pip install --no-cache-dir -e . && \
-                  pip install --no-cache-dir kubernetes && \
-                  dlrover-run --network-check --nnodes=3:$NODE_NUM \
-                  --nproc_per_node=2 --max_restarts=3  \
-                  /nas/code/dev/my-repository/test/dlrover-test/examples/pytorch/mnist/cnn_train.py --num_epochs 5 \
+                  pip install --no-cache-dir kubernetes prometheus_client && \
+                  dlrover-run --network-check --nnodes=1:$NODE_NUM \
+                  --nproc_per_node=2 --max_restarts=1  \
+                  /nas/code/dev/my-repository/dlrover-dev/dlrover-dev/examples/pytorch/mnist/cnn_train.py --num_epochs 5 \
                   --training_data /nas/train-data/dataset/mnist_png/training/ \
                   --validation_data /nas/train-data/dataset/mnist_png/testing/"
               resources:

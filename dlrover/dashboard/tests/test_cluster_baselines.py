@@ -347,20 +347,40 @@ def test_overview_prometheus_utilization_window(tmp_path, monkeypatch, platform)
     def query_range(request, timeout):
         url = urlsplit(request.full_url)
         assert url.path == "/api/v1/query_range"
-        assert parse_qs(url.query) == {
-            "query": ["avg( avg by (instance, id) (npu_chip_info_hbm_utilization) )"],
+        params = parse_qs(url.query)
+        query, = params.pop("query")
+        assert params == {
             "start": ["100"], "end": ["104"], "step": ["1.0"],
         }
-        samples = [[100, "55"], [102, "0"], [103, "NaN"], [104, "100"]]
-        body = dict(status="success", data=dict(
-            resultType="matrix", result=[dict(metric={}, values=samples)]))
+        if query.startswith("label_replace"):
+            for selector in ('{job="npu-exporter"}', '{job="npu-exporter",pod_name!=""}'):
+                assert f"count(count by (instance, id) (npu_chip_info_hbm_utilization{selector}))" in query
+            result = [
+                dict(metric={"resource_stat": "total_gpus"}, values=[[100, "8"], [102, "8"]]),
+                dict(metric={"resource_stat": "allocated_gpus"}, values=[[100, "3"]]),
+            ]
+        elif query == "job_counts":
+            result = [
+                dict(metric={"resource_stat": "running_jobs"}, values=[[100, "2"]]),
+                dict(metric={"resource_stat": "total_gpus"}, values=[[100, "99"]]),
+            ]
+        else:
+            assert query == "avg( avg by (instance, id) (npu_chip_info_hbm_utilization) )"
+            samples = [[100, "55"], [102, "0"], [103, "NaN"], [104, "100"]]
+            result = [dict(metric={}, values=samples)]
+        body = dict(status="success", data=dict(resultType="matrix", result=result))
         return BytesIO(json.dumps(body).encode())
 
+    monkeypatch.setenv("DLROVER_GPU_RESOURCE_QUERY", "job_counts")
     monkeypatch.setattr("dlrover.dashboard.elastic.prometheus.urlopen", query_range)
     service = DashboardService(EventStore(tmp_path / "events.db"),
                                PrometheusBenefits("http://prometheus"))
     metrics = period_metrics(service, "c", "", 100, 104, 104)["metrics"]
     assert metrics["gpu_source"] == "prometheus"
+    assert metrics["resource_series"] == [
+        {"total_gpus": 8, "allocated_gpus": 3, "running_jobs": 2}, {},
+        {"total_gpus": 8, "allocated_gpus": 0}, {},
+    ]
     assert metrics["gpu_series"] == [55, None, 0, None]
     assert metrics["gpu_utilization"] == 27.5
     assert metrics["gpu_coverage"] == 50
@@ -376,6 +396,6 @@ def test_gpu_resource_history_aligns_counts_and_preserves_missing():
              values=[[100.5, "2"], [101, "-1"], [102, "3"]]),
     ]
     body = dict(status="success", data=dict(resultType="matrix", result=series))
-    assert PrometheusBenefits._resource_samples(body, 100000, 1000, 3) == [
+    assert PrometheusBenefits._resource_samples(body, 100000, 1000, 3, {"allocated_gpus", "queued_jobs"}) == [
         {"allocated_gpus": 4}, {"allocated_gpus": 0}, {"queued_jobs": 3},
     ]

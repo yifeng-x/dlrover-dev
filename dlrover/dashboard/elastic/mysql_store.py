@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from .db import Database
 from .models import Base, ClusterBaseline, ElasticEvent, ElasticJob
 from .store import advances_lifecycle, StoreUnavailable, event_values, lifecycle_values, job_metadata, ordered_events, platform_times, seconds, text
-
+from dlrover.python.common.log import default_logger as logger
 
 def identity(value, name):
     result = text(value, name)
@@ -201,8 +201,11 @@ class MySQLEventStore:
             return [json.loads(payload) for payload in session.scalars(query)]
 
     def health(self):
-        with self.connect() as session:
-            session.execute(select(ElasticJob.uid, ElasticJob.platform_submitted_at,
-                                   ElasticJob.platform_completed_at, ElasticJob.queue_seconds).limit(1)).all()
-            session.execute(select(ElasticEvent.seq).limit(1)).all()
-            session.execute(select(ClusterBaseline.id).limit(1)).all()
+        try:
+            with self.connect() as session:
+                session.execute(select(ElasticJob.uid, ElasticJob.platform_submitted_at,
+                                       ElasticJob.platform_completed_at, ElasticJob.queue_seconds).limit(1)).all()
+                session.execute(select(ElasticEvent.seq).limit(1)).all()
+                session.execute(select(ClusterBaseline.id).limit(1)).all()
+        except SQLAlchemyError as exc:
+            logger.error("MySQL health check failed: %s", exc)

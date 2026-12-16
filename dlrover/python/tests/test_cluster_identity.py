@@ -18,30 +18,23 @@ class ClusterIdentityTest(unittest.TestCase):
         self.assertEqual(self.k8s.get_cluster_name(), "platform-east")
         self.assertEqual(self.k8s.client.mock_calls, [])
 
-    def test_job_initialization_uses_kubeadm_name(self):
-        self.k8s.client.read_namespaced_config_map.return_value.data = {
-            "ClusterConfiguration": "clusterName: training-east"
-        }
+    @patch.dict("os.environ", {"DLROVER_CLUSTER": "env-name"})
+    def test_job_initialization_prefers_explicit_name(self):
         args = K8sJobArgs("pyk8s", "training", "job")
-        job = {"metadata": {"uid": "job-id"}, "spec": {"replicaSpecs": {}}}
+        args.cluster = " training-east "
+        job = {
+            "metadata": {"uid": "job-id"},
+            "spec": {"replicaSpecs": {}},
+        }
         with patch.object(k8sClient, "singleton_instance", return_value=self.k8s), \
                 patch.object(args, "_retry_to_get_job", return_value=job):
             args.initilize()
         self.assertEqual(args.cluster, "training-east")
-        self.k8s.client.read_namespace.assert_not_called()
+        self.assertEqual(self.k8s.client.mock_calls, [])
 
-    def test_missing_kubeadm_uses_namespace_uid(self):
-        self.k8s.client.read_namespaced_config_map.side_effect = PermissionError()
-        self.k8s.client.read_namespace.return_value.metadata.uid = "cluster-id"
-        self.assertEqual(self.k8s.get_cluster_name(), "cluster-id")
-        self.k8s.client.read_namespace.assert_called_once_with(
-            "kube-system", _request_timeout=3
-        )
-
-    def test_missing_metadata_preserves_empty_identity(self):
-        self.k8s.client.read_namespaced_config_map.return_value.data = None
-        self.k8s.client.read_namespace.side_effect = PermissionError()
+    def test_missing_cluster_name_in_pod(self):
         self.assertEqual(self.k8s.get_cluster_name(), "")
+        self.assertEqual(self.k8s.client.mock_calls, [])
 
     @patch.dict("os.environ", {"KUBERNETES_SERVICE_HOST": ""})
     def test_kubeconfig_uses_cluster_reference(self):

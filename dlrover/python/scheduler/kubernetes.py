@@ -16,7 +16,6 @@ import os
 import time
 from typing import Dict, Optional
 
-import yaml
 from kubernetes import client, config
 from kubernetes.utils.quantity import parse_quantity
 
@@ -50,6 +49,7 @@ NODE_SERVICE_PORTS = {
 
 UCP_SERVICE_ANNOTATION = "dlrover/ucp-service"
 LEGACY_UCP_SERVICE_ANNOTATION = "ucpService"
+TOKEN_PATH = '/var/run/secrets/kubernetes.io/serviceaccount/token'
 
 
 def _get_ucp_service_config(job):
@@ -203,13 +203,47 @@ class k8sClient(Singleton):
                 "Failed to load configuration for Kubernetes:\n%s", ex
             )
 
+        # ===== FIX: 手动读取并正确设置 token =====
+        # 解决 kubernetes 在这个特定环境下，load_incluster_config() 虽然设置了 api_key，
+        # 但 auth_settings() 返回空，导致请求不带 Authorization header。手动配置 auth_settings
+        self.set_token()
+        # =========================================
+
         self.client = client.CoreV1Api()
         self.apps_client = client.AppsV1Api()
         self.setup_user_agent()
         self.api_instance = client.CustomObjectsApi()
         self._namespace = namespace
 
-    def get_cluster_name(self):
+    @staticmethod
+    def set_token():
+        if os.path.exists(TOKEN_PATH):
+            try:
+                with open(TOKEN_PATH, 'r') as f:
+                    token = f.read().strip()
+                if token:
+                    configuration = client.Configuration.get_default_copy()
+                    # 清理可能存在的双重前缀
+                    if token.lower().startswith("bearer "):
+                        token = token[7:]
+
+                        # 同时设置两种可能的键名（兼容不同版本客户端）
+                    configuration.api_key["authorization"] = token
+                    configuration.api_key_prefix["authorization"] = "Bearer"
+                    configuration.api_key["BearerToken"] = token
+                    configuration.api_key_prefix["BearerToken"] = "Bearer"
+
+                    client.Configuration.set_default(configuration)
+                    logger.info("ServiceAccount token configured correctly.")
+                else:
+                    logger.error("ServiceAccount token file is empty!")
+            except Exception as e:
+                logger.error("Failed to configure token: %s", e)
+
+    def get_cluster_name(self, cluster_name=""):
+        if cluster_name.strip():
+            return cluster_name.strip()
+
         configured = os.getenv("DLROVER_CLUSTER", "").strip()
         if configured:
             return configured
@@ -222,27 +256,7 @@ class k8sClient(Singleton):
                 logger.warning("Cannot read active kubeconfig cluster: %s", exc)
                 return ""
 
-        try:
-            config_map = self.client.read_namespaced_config_map(
-                "kubeadm-config", "kube-system", _request_timeout=3
-            )
-            data = (config_map.data or {}).get("ClusterConfiguration", "")
-            settings = yaml.safe_load(data)
-            if isinstance(settings, dict):
-                name = settings.get("clusterName")
-                if isinstance(name, str) and name.strip():
-                    return name.strip()
-        except Exception as exc:
-            logger.warning("Cannot read kubeadm cluster name: %s", exc)
-
-        # Managed clusters may have no kubeadm config. The namespace UID
-        # provides a stable identity across jobs in the same cluster.
-        try:
-            namespace = self.client.read_namespace("kube-system", _request_timeout=3)
-            return namespace.metadata.uid or ""
-        except Exception as exc:
-            logger.warning("Cannot identify Kubernetes cluster: %s", exc)
-            return ""
+        return ""
 
     def setup_user_agent(self):
         self.client.api_client.user_agent = USER_AGENT
@@ -537,7 +551,7 @@ class K8sJobArgs(JobArgs):
         self.user = os.getenv("USER", "")
         k8s_client = k8sClient.singleton_instance(self.namespace)
         job = self._retry_to_get_job(k8s_client)
-        self.cluster = k8s_client.get_cluster_name()
+        self.cluster = k8s_client.get_cluster_name(self.cluster)
         logger.info("ElasticJob %s/%s cluster=%r", self.namespace, self.job_name, self.cluster)
         self.raw_job = job
         metadata = job.get("metadata", {}) or {}

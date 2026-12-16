@@ -26,6 +26,15 @@ from .aggregate import choice, num, positive_time
 PREFIX = "dlrover_master_vertical_benefit_"
 
 
+# Return both device counts on the utilization sampling grid in one request.
+DEVICE_COUNTS_QUERY = (
+    'label_replace(count(count by (instance, id) (npu_chip_info_hbm_utilization'
+    '{job="npu-exporter"})), "resource_stat", "total_gpus", "", "") or '
+    'label_replace(count(count by (instance, id) (npu_chip_info_hbm_utilization'
+    '{job="npu-exporter",pod_name!=""})), "resource_stat", "allocated_gpus", "", "")'
+)
+
+
 class PrometheusBenefits:
     def __init__(self, url, token=None, timeout=3):
         parsed = urlparse(url)
@@ -192,26 +201,39 @@ class PrometheusBenefits:
             gpu_coverage=round(100 * len(valid) / count, 2),
         )
 
+        def resource_history(query, fields):
+            response = self._query_range(dict(
+                query=query, start=start, end=end, step=step_ms / 1000,
+            ))
+            return self._resource_samples(response, start_ms, step_ms, count, fields)
+
+        rows = [{} for _ in range(count)]
+        try:
+            rows = resource_history(DEVICE_COUNTS_QUERY, {"total_gpus", "allocated_gpus"})
+            for row in rows:
+                # PromQL count yields no sample when no device matches pod_name.
+                if "total_gpus" in row:
+                    row.setdefault("allocated_gpus", 0)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            logger.warning("GPU device counts unavailable: %s", type(exc).__name__)
+
         query = os.getenv("DLROVER_GPU_RESOURCE_QUERY", "").strip()
         if query:
             try:
-                response = self._query_range(dict(
-                    query=query, start=start, end=end, step=step_ms / 1000,
-                ))
-                metrics["resource_series"] = self._resource_samples(
-                    response, start_ms, step_ms, count
-                )
+                jobs = resource_history(query, {"running_jobs", "queued_jobs"})
+                for row, job_counts in zip(rows, jobs):
+                    row.update(job_counts)
             except (OSError, ValueError, TypeError, KeyError) as exc:
-                logger.warning("GPU resource history unavailable: %s", type(exc).__name__)
+                logger.warning("GPU job counts unavailable: %s", type(exc).__name__)
+        metrics["resource_series"] = rows
         return metrics
 
     @staticmethod
-    def _resource_samples(response, start_ms, step_ms, count):
+    def _resource_samples(response, start_ms, step_ms, count, fields):
         data = response["data"]
         if response["status"] != "success" or data["resultType"] != "matrix":
             raise ValueError("Invalid resource range response")
         rows = [{} for _ in range(count)]
-        fields = {"total_gpus", "allocated_gpus", "running_jobs", "queued_jobs"}
         seen = set()
         for series in data["result"]:
             field = series["metric"].get("resource_stat")

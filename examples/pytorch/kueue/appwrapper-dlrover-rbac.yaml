@@ -1,0 +1,41 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: appwrapper-elasticjob-manager
+  namespace: dlrover
+rules:
+# DLRover ElasticJob 生命周期管理
+- apiGroups:
+  - elastic.iml.github.io
+  resources:
+  - elasticjobs
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - delete
+
+# Kubernetes Events API
+- apiGroups:
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: appwrapper-elasticjob-manager
+  namespace: dlrover
+subjects:
+- kind: ServiceAccount
+  name: appwrapper-controller-manager
+  namespace: appwrapper-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: appwrapper-elasticjob-manager

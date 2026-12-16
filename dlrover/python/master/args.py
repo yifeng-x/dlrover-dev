@@ -25,6 +25,9 @@ from dlrover.python.util.common_util import print_args
 
 def _build_master_args_parser():
     parser = argparse.ArgumentParser(description="Training Master")
+    parser.add_argument(
+        "--cluster_name", default="", help="Cluster name registered in the business platform."
+    )
     parser.add_argument("--job_name", help="ElasticJob name", required=True)
     parser.add_argument(
         "--namespace",
