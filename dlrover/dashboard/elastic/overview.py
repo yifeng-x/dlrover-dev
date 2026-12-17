@@ -8,6 +8,7 @@ from statistics import median
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from dlrover.python.common.elastic_logging import ValidationError, failure_detail
 from dlrover.python.common.log import default_logger as logger
 
 from .aggregate import aggregate_plan, execution_started, group_events
@@ -35,8 +36,8 @@ def gpu_metrics(cluster, pool, start, end, prometheus=None):
         try:
             return prometheus.cluster_gpu_utilization(start, end)
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            logger.warning("Prometheus utilization query failed start=%s end=%s error=%s",
-                           start, end, type(exc).__name__)
+            logger.warning("Prometheus utilization query failed, start=%s, end=%s, error=%s.",
+                           start, end, failure_detail(exc))
             raise GPUUnavailable("Prometheus utilization query failed") from exc
 
     url = os.getenv("DLROVER_GPU_UTILIZATION_URL", "").strip()
@@ -47,25 +48,25 @@ def gpu_metrics(cluster, pool, start, end, prometheus=None):
     try:
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
-            raise ValueError("Invalid GPU utilization endpoint")
+            raise ValidationError("Invalid GPU utilization endpoint")
         query = "&".join(filter(None, (parts.query, params)))
         endpoint = parts._replace(query=query, fragment="").geturl()
         request = Request(endpoint, headers={"Accept": "application/json"})
         with urlopen(request, timeout=8) as response:
             payload = response.read(1024 * 1024 + 1)
         if len(payload) > 1024 * 1024:
-            raise ValueError("GPU response too large")
+            raise ValidationError("GPU response too large")
         data = json.loads(payload)
         if not isinstance(data, dict):
-            raise ValueError("Invalid GPU response")
+            raise ValidationError("Invalid GPU response")
         series = data.get("gpu_series")
         if not isinstance(series, list) or "gpu_utilization" not in data:
-            raise ValueError("Missing GPU metrics")
+            raise ValidationError("Missing GPU metrics")
         average = data["gpu_utilization"]
         coverage = data.get("gpu_coverage")
         if any(v is not None and not (finite(v) and 0 <= v <= 100)
                for v in [average, coverage, *series]):
-            raise ValueError("Invalid GPU percentage")
+            raise ValidationError("Invalid GPU percentage")
         metrics = dict(gpu_source="mock" if data.get("gpu_source") == "mock" else "api",
                     gpu_utilization=average, gpu_coverage=coverage, gpu_series=series)
         resources = data.get("resource_series")
@@ -77,8 +78,8 @@ def gpu_metrics(cluster, pool, start, end, prometheus=None):
             ]
         return metrics
     except (OSError, ValueError) as exc:
-        logger.warning("GPU utilization query failed cluster=%r pool=%r start=%s end=%s error=%s status=%s",
-                       cluster, pool, start, end, type(exc).__name__, getattr(exc, "code", None))
+        logger.warning("GPU utilization query failed, cluster=%r, pool=%r, start=%s, end=%s, error=%s.",
+                       cluster, pool, start, end, failure_detail(exc))
         raise GPUUnavailable("GPU utilization query failed") from exc
 
 
@@ -114,8 +115,8 @@ def sync_platform_tasks(store, local, tasks):
     if updates:
         store.update_platform_tasks(updates)
     if tasks:
-        logger.debug("Dashboard platform task matching cluster=%r platform_jobs=%d local_jobs=%d "
-                     "updated=%d unmatched_elastic=%d ambiguous_elastic=%d",
+        logger.info("Dashboard platform task matching, cluster=%r, platform_jobs=%d, local_jobs=%d, "
+                     "updated=%d, unmatched_elastic=%d, ambiguous_elastic=%d.",
                      tasks[0].get("cluster"), len(tasks), len(local), len(updates), unmatched, ambiguous)
     return matches
 
@@ -189,8 +190,8 @@ def period_metrics(service, cluster, pool, start, end, cutoff):
     metrics.update(queue_source="queue_info_metrics", queue_p50_seconds=median(waits) if waits else None,
                    queue=queue_metrics(cluster, start, end),
                    effective_events=sum(a["effective"] for a in activity.values()))
-    logger.info("Dashboard period metrics, cluster=%r, pool=%r, start=%s, end=%s, finished_jobs=%d "
-                "jct_samples=%d, queue_samples=%d, gpu_source=%s, effective_events=%d",
+    logger.info("Dashboard period metrics, cluster=%r, pool=%r, start=%s, end=%s, finished_jobs=%d, "
+                "jct_samples=%d, queue_samples=%d, gpu_source=%s, effective_events=%d.",
                 cluster, pool, start, end, len(tasks), metrics["measured_jobs"], len(waits),
                 metrics["gpu_source"], metrics["effective_events"])
     return {"metrics": metrics, "activity": activity, "jobs": tasks}

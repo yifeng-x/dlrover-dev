@@ -98,3 +98,12 @@ MySQL 仅保存弹性事件、事件中的资源快照和任务生命周期/JCT�
 - 趋势悬浮框可展示同一采样时刻的资源数量。使用 Prometheus 时，集群 GPU 总数按 `job="npu-exporter"` 的 HBM 指标中可见的 `(instance, id)` 去重计数，已分配 GPU 数量在相同范围内额外筛选 `pod_name!=""`。有设备上报且无业务 Pod 绑定时已分配数为 0，无采样时显示「暂无数据」。任务数可将 `DLROVER_GPU_RESOURCE_QUERY` 设置为已部署的资源统计指标或 PromQL 表达式，查询范围须与使用率指标一致。结果以 `resource_stat` 标签区分 `running_jobs` 和 `queued_jobs`，每项返回一条非负整数时间序列。旧 GPU 接口可在响应中附带与 `gpu_series` 等长、逐项对齐的 `resource_series` 对象数组，对象可包含 `total_gpus`、`allocated_gpus`、`running_jobs`、`queued_jobs`。未采集的数量显示「暂无数据」。
 - 有效次数统计指定范围内 DLRover 执行完成且收益评估已采纳的调整计划。通过 ElasticJob 的 `low_code_platform_task_id` 标签关联平台 taskId；无唯一关联时只展示平台生命周期和排队信息。事件数据为已记录次数。
 - 基线预览与保存使用相同数据源和选定基线周期。快照内容在保存时发生变化会要求重新预览。高开平台暂未接入。
+
+## 生命周期上报排查
+
+按同一个 `job_uid` 关联 Master 和 Dashboard 日志，并对照请求时间与上报状态。
+
+- Master 的 `Lifecycle terminal queued` 表示已生成终态。`Lifecycle delivery failed` 包含重试序号、HTTP 状态码和允许记录的响应错误码。`Lifecycle terminal delivery exhausted` 表示终态发送次数已用尽。
+- 收到 422 时，查看 Dashboard 的 `Dashboard rejected record` 中的 `reason` 和 `at`。出现 `Job identity conflict` 时，对比 `db_cluster`、`incoming_cluster` 以及两端的命名空间。运行中的 Master 会复用启动时的身份信息，直接修改数据库中的集群名会导致后续快照被拒绝。
+- 收到 503 时，查看同一时段的 `MySQL failure`，查看 `reason` 中的数据库报错原因。无法安全提取原因时仅显示异常类型。结合 Server 日志中的 `operation` 和 `job_uid` 定位请求。
+- 收到 200 且 `changed=False` 时，检查是否为重复请求或过期快照。手动刷新后，查看 `Kubernetes sync skipped` 和 `Kubernetes reconciliation complete` 确认补偿同步范围及匹配数量。

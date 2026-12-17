@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from dlrover.python.common.elastic_logging import response_code
 from dlrover.python.common.training_metrics import TRAINING_METRIC_KEYS
 from dlrover.python.master.resource.benefit_log import BenefitLogger
 
@@ -121,6 +122,7 @@ class SwanLabTrainingMetrics:
                                    timeout=timeout, allow_redirects=False) as response:
                         status = response.status_code
                         if status != 200:
+                            context["response_code"] = response_code(getattr(response, "content", None))
                             raise TrainingMetricsUnavailable("swanlab_http_error")
                         stage = "decode"
                         rows = response.json()

@@ -15,6 +15,7 @@ from sqlalchemy import JSON, Column, DateTime, Float, Index, String, func, selec
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from dlrover.brain.python.common.db import Base, get_db_session
+from dlrover.python.common.elastic_logging import ValidationError, database_reason, failure_detail
 from dlrover.python.common.log import default_logger as logger
 
 router = APIRouter()
@@ -60,7 +61,7 @@ def record(request):
     if trial.get("policy") != "observe_only" or status not in (
         "ACCEPTED", "RETAINED", "INCONCLUSIVE", "FAILED"
     ):
-        raise ValueError("Expected a terminal observation")
+        raise ValidationError("Expected a terminal observation")
     job = request["job"]
     result = trial.get("result") or {}
     training = trial.get("baseline_training") or {}
@@ -95,9 +96,9 @@ def record(request):
                 raise
             if (existing.report != trial or existing.target_resource != request["target"]
                     or existing.current_resource != request["current"]):
-                logger.warning("Conflicting exploration report job=%s id=%s", job["job_uid"], trial["id"])
+                logger.warning("Conflicting exploration report, job=%s, id=%s.", job["job_uid"], trial["id"])
                 raise HTTPException(409, "Conflicting exploration result")
-    logger.info("Exploration history recorded job=%s id=%s status=%s reusable=%s",
+    logger.info("Exploration history recorded, job=%s, id=%s, status=%s, reusable=%s.",
                 job["job_uid"], trial["id"], status, bool(key))
     return dict(request_id=request["request_id"], exploration_id=trial["id"], recorded=True)
 
@@ -116,7 +117,8 @@ def fill_candidate(request, snapshot):
     try:
         work = end["work"] - start["work"]
         seconds = end["observed_at"] - start["observed_at"]
-    except (KeyError, TypeError):
+    except (KeyError, TypeError) as exc:
+        logger.warning("History reuse skipped, reason=invalid_window, error=%s.", failure_detail(exc))
         return
     if not (work > 0 and seconds > 0):
         return
@@ -136,7 +138,7 @@ def fill_candidate(request, snapshot):
     with get_db_session() as db:
         row = db.execute(query).scalar_one_or_none()
         if row is None:
-            logger.debug("No matching exploration history job=%s key=%s", job["job_uid"], key)
+            logger.warning("No matching exploration history, job=%s, key=%s.", job["job_uid"], key)
             return
         multiplier = row.candidate_throughput / row.baseline_throughput
         q1 = q0 * multiplier
@@ -146,7 +148,7 @@ def fill_candidate(request, snapshot):
             throughput_lower=q1, evidence="history", evidence_id=row.exploration_id,
             source_job_uid=row.job_uid, source_cluster=row.cluster,
         )
-        logger.info("Reused exploration ratio job=%s source_job=%s trial=%s q0=%s ratio=%s q1=%s",
+        logger.info("Reused exploration ratio, job=%s, source_job=%s, trial=%s, q0=%s, ratio=%s, q1=%s.",
                     job["job_uid"], row.job_uid, row.exploration_id, q0, multiplier, q1)
 
 
@@ -154,7 +156,12 @@ def fill_candidate(request, snapshot):
 def snapshot(request: dict, authorization: str = Header(default="")):
     token = os.getenv("DLROVER_BENEFIT_HTTP_TOKEN")
     if token and not secrets.compare_digest(authorization, "Bearer " + token):
+        logger.warning("Benefit snapshot authorization rejected.")
         raise HTTPException(401, "Invalid benefit token")
+    job = request.get("job")
+    uid = job.get("job_uid") if isinstance(job, dict) else None
+    request_id = request.get("request_id")
+    logger.info("Benefit snapshot received, job_uid=%.128r, request=%.128r.", uid, request_id)
     try:
         if request.get("exploration", {}).get("report_result") is True:
             return record(request)
@@ -164,16 +171,20 @@ def snapshot(request: dict, authorization: str = Header(default="")):
             timeout=float(os.getenv("DLROVER_BENEFIT_TIMEOUT_SECONDS", "3")), allow_redirects=False,
         )
         if upstream.status_code != 200:
+            logger.warning("Benefit upstream rejected, request=%.128r, http_status=%s.",
+                           request_id, upstream.status_code)
             return Response(status_code=upstream.status_code)
         data = upstream.json()
         fill_candidate(request, data)
+        logger.info("Benefit snapshot ready, job_uid=%.128r, request=%.128r.", uid, request_id)
         return data
     except SQLAlchemyError as exc:
-        logger.error("Exploration history DB operation failed job=%s request=%s error=%s",
-                     request.get("job"), request.get("request_id"), type(exc).__name__)
+        logger.error("Exploration history database failure, reason=%s.", database_reason(exc))
         raise HTTPException(503, "Exploration history database unavailable") from exc
     except requests.RequestException as exc:
-        logger.warning("Benefit upstream failed request=%s error=%s", request.get("request_id"), type(exc).__name__)
+        logger.warning("Benefit upstream failed, request=%.128r, error=%s.", request_id, failure_detail(exc))
         raise HTTPException(502, "Benefit upstream unavailable") from exc
     except (KeyError, ValueError, TypeError) as exc:
+        logger.warning("Benefit evidence rejected, job_uid=%.128r, request=%.128r, error=%s.",
+                       uid, request_id, failure_detail(exc))
         raise HTTPException(422, "Invalid benefit evidence payload") from exc

@@ -19,6 +19,7 @@ import signal
 import threading
 from contextlib import ExitStack
 
+from dlrover.python.common.elastic_logging import failure_detail
 from dlrover.python.common.log import default_logger as logger
 
 from .aggregate import DashboardService
@@ -55,25 +56,32 @@ def main():
             if prometheus_url
             else None
         )
+        logger.info("Dashboard configured, storage=mysql, local_cluster=%r, prometheus_enabled=%s.",
+                    os.getenv("DLROVER_CLUSTER", "").strip(), prometheus is not None)
         service = DashboardService(store, prometheus)
         with ElasticAPI((args.host, args.port), service) as server:
 
             def stop(*_):
+                logger.info("Dashboard draining before shutdown.")
                 server.draining = True
                 # shutdown cannot run in the serve_forever thread.
                 threading.Thread(target=server.shutdown, daemon=True).start()
 
             signal.signal(signal.SIGTERM, stop)
             logger.info(
-                "Elastic dashboard API listening on %s:%d",
+                "Elastic dashboard API listening on %s:%d.",
                 *server.server_address[:2],
             )
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
-                pass
-        logger.info("Elastic dashboard API stopped")
+                logger.info("Dashboard shutdown requested by keyboard interrupt.")
+        logger.info("Elastic dashboard API stopped.")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        logger.error("Dashboard API stopped unexpectedly, error=%s.", failure_detail(exc))
+        raise SystemExit(1) from None

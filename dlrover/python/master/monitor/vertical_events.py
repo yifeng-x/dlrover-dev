@@ -22,6 +22,7 @@ import threading
 import time
 import uuid
 
+from dlrover.python.common.elastic_logging import failure_detail
 from dlrover.python.common.log import default_logger as logger
 
 
@@ -31,10 +32,9 @@ def best_effort(method):
         try:
             with self._lock:
                 return method(self, *args, **kwargs)
-        except Exception:
-            logger.warning(
-                "Vertical event reporting failed: %s", method.__name__
-            )
+        except Exception as exc:
+            logger.warning("Vertical event reporting failed, operation=%s, error=%s.",
+                           method.__name__, failure_detail(exc))
 
     return call
 
@@ -355,7 +355,9 @@ class VerticalElasticEvents:
                 observed = self.observation_provider(
                     context.get("target_node_ids", [])
                 )
-            except Exception:
+            except Exception as exc:
+                logger.warning("Vertical resource observation failed, plan_id=%r, error=%s.",
+                               context.get("plan_id"), failure_detail(exc))
                 observed = {
                     "status": "observation_unavailable",
                     "resources": None,

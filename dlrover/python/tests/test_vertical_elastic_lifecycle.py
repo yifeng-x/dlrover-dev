@@ -157,7 +157,7 @@ class AgentExitTest(unittest.TestCase):
 
     def test_planned_terminal_states_bypass_training_failure_and_success(self):
         from torch.distributed.elastic.agent.server.api import RunResult, WorkerState
-        self.agent._config = SimpleNamespace(numa_affinity=False)
+        self.agent._config = SimpleNamespace(numa_affinity=False, vertical_replacement_plan=None)
         self.agent.sync_training_ports = MagicMock()
         self.agent._inject_ucp_resume_checkpoint = MagicMock()
         self.agent._initialize_workers = MagicMock()

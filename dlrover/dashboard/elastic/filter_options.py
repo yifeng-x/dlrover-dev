@@ -14,7 +14,7 @@ def filter_options():
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        logger.warning("Dashboard filter-options file missing: path=%s", path)
+        logger.warning("Dashboard filter-options file missing, path=%s.", path)
         return []
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
@@ -26,7 +26,7 @@ def filter_options():
     if not isinstance(data, dict):
         raise ValueError(f"Expected cluster to resource pool mapping: path={path}")
     if not data:
-        logger.info("Dashboard filter-options mapping is empty: path=%s", path)
+        logger.info("Dashboard filter-options mapping is empty, path=%s.", path)
         return []
 
     options = []
@@ -39,10 +39,10 @@ def filter_options():
             raise ValueError(f"Invalid pool list: path={path} cluster={cluster!r}")
         options.append({"cluster": cluster, "resource_pools": list(dict.fromkeys(pools))})
     logger.info(
-        "Dashboard filter-options loaded: path=%s clusters=%d resource_pools=%d",
+        "Dashboard filter-options loaded: path=%s, clusters=%d, resource_pools=%d.",
         path, len(options), sum(len(item["resource_pools"]) for item in options),
     )
-    logger.debug("Dashboard filter-options items=%r", options)
+    logger.info("Dashboard filter-options items=%r.", options)
     return options
 
 

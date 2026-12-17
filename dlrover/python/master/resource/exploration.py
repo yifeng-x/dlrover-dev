@@ -16,6 +16,7 @@ from pathlib import Path
 import tempfile
 import time
 
+from dlrover.python.common.elastic_logging import failure_detail
 from dlrover.python.common.log import default_logger as logger
 from dlrover.python.common.node import NodeGroupResource, NodeResource
 from dlrover.python.master.resource.benefit import number
@@ -57,7 +58,8 @@ class TrialStore:
         self.lock = open(str(self.path) + ".lock", "a")
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        except OSError as exc:
+            logger.warning("Exploration journal lock failed, error=%s.", failure_detail(exc))
             self.release()
             return False
         return True
@@ -122,7 +124,8 @@ class Exploration:
             ))
             if directory:
                 self.store = TrialStore(directory, guard.job)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as exc:
+            logger.warning("Invalid exploration configuration, error=%s.", failure_detail(exc))
             self.valid = False
         self.active = False
 
@@ -140,7 +143,8 @@ class Exploration:
             if not state or state["status"] in TERMINAL:
                 return False, False
             return True, not (state.get("policy") == POLICY and state["status"] == "OBSERVING")
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.error("Exploration startup blocked, error=%s.", failure_detail(exc))
             return True, True
 
     def enter(self, recovering=False):
@@ -178,8 +182,8 @@ class Exploration:
                 # reconciliation. Never resume an old automatic rollback policy.
                 return False
             return not recovering and (not self.enabled or self.valid)
-        except (OSError, ValueError, KeyError, TypeError):
-            logger.error("Exploration journal unavailable or invalid; scaling blocked")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.error("Exploration journal blocked scaling, error=%s.", failure_detail(exc))
             return False
 
     def leave(self):
@@ -193,7 +197,7 @@ class Exploration:
                 self.metrics.record_exploration(self.state, restored=restored)
             except Exception:
                 # Observability must never change the resource decision.
-                logger.exception("Failed to publish exploration metrics")
+                logger.exception("Failed to publish exploration metrics.")
 
     def save(self, status=None, **changes):
         next_state = copy.deepcopy(self.state)
@@ -315,7 +319,9 @@ class Exploration:
                 target_gpus=b["gpu_num"]
             )
             return True
-        except (KeyError, TypeError, ValueError, OSError):
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            logger.warning("Exploration admission failed, plan_id=%r, error=%s.",
+                           plan_id, failure_detail(exc))
             # No resource mutation may follow an uncertain journal write.
             self.active = False
             return reject("invalid_evidence_or_journal")
@@ -361,7 +367,8 @@ class Exploration:
             admission = data["exploration"]
             return (admission.get("policy") == POLICY
                     and admission.get("allowed") is True)
-        except (KeyError, TypeError, AttributeError, ValueError):
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            logger.warning("Exploration authorization failed, error=%s.", failure_detail(exc))
             return False
 
     def report_result(self):
@@ -398,8 +405,8 @@ class Exploration:
                 acknowledged=self.state.get("reported", False),
                 request_id=(self.guard.last_request or {}).get("request_id")
             )
-        except Exception:
-            logger.warning("Exploration result notification failed")
+        except Exception as exc:
+            logger.warning("Exploration result notification failed, error=%s.", failure_detail(exc))
 
     def switching(self, checkpoint_step, checkpoint_path):
         if not checkpoint_path:
@@ -548,5 +555,7 @@ class Exploration:
                 return "ACCEPTED"
             self.finish("RETAINED", "insufficient_observed_gain")
             return "RETAINED"
-        except (KeyError, TypeError, ValueError, ArithmeticError):
+        except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+            self._log.emit("observation_error", level="warning", repeat_key=type(exc).__name__,
+                           error=failure_detail(exc))
             return self._wait("invalid_observation")

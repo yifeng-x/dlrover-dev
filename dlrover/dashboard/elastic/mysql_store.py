@@ -21,15 +21,18 @@ from sqlalchemy import select
 from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from dlrover.python.common.elastic_logging import ValidationError, database_reason
+from dlrover.python.common.log import default_logger as logger
+
 from .db import Database
 from .models import Base, ClusterBaseline, ElasticEvent, ElasticJob
 from .store import advances_lifecycle, StoreUnavailable, event_values, lifecycle_values, job_metadata, ordered_events, platform_times, seconds, text
-from dlrover.python.common.log import default_logger as logger
+
 
 def identity(value, name):
     result = text(value, name)
     if result != result.strip():
-        raise ValueError("Whitespace is not allowed around " + name)
+        raise ValidationError("Whitespace is not allowed around " + name)
     return result
 
 
@@ -47,7 +50,8 @@ class MySQLEventStore:
             with self.database.get_db_session() as session:
                 with session.begin():
                     yield session
-        except (SQLAlchemyError, OSError):
+        except (SQLAlchemyError, OSError) as exc:
+            logger.error("MySQL failure, reason=%s.", database_reason(exc))
             # Session contexts roll back and return connections to the pool.
             raise StoreUnavailable("MySQL is unavailable") from None
 
@@ -58,7 +62,8 @@ class MySQLEventStore:
         """Explicit test/setup helper; never called on service startup."""
         try:
             Base.metadata.create_all(self.database.engine)
-        except (SQLAlchemyError, OSError):
+        except (SQLAlchemyError, OSError) as exc:
+            logger.error("MySQL failure, reason=%s.", database_reason(exc))
             raise StoreUnavailable("MySQL is unavailable") from None
 
     @staticmethod
@@ -79,7 +84,12 @@ class MySQLEventStore:
             select(ElasticJob).where(ElasticJob.uid == uid).with_for_update()
         ).one()
         if (old.cluster, old.namespace) != (cluster, namespace):
-            raise ValueError("Job UID collision across cluster/namespace")
+            logger.warning(
+                "Job identity conflict, job_uid=%r, db_cluster=%r, db_namespace=%r, "
+                "incoming_cluster=%r, incoming_namespace=%r.",
+                uid, old.cluster, old.namespace, cluster, namespace,
+            )
+            raise ValidationError("Job UID collision across cluster/namespace")
         if name != uid:
             old.name = name
         return uid, old
@@ -113,7 +123,7 @@ class MySQLEventStore:
                     .with_for_update()
                 ).first()
                 if old is None or old.payload != payload:
-                    raise ValueError("Conflicting event_id") from None
+                    raise ValidationError("Conflicting event_id") from None
                 return False
         return True
 
@@ -124,6 +134,9 @@ class MySQLEventStore:
             previous = old.lifecycle_observed_at
             if previous is not None:
                 if observed < previous:
+                    log = logger.debug if status == "running" else logger.warning
+                    log("Stale lifecycle ignored, job_uid=%r, status=%s, observed=%s, previous=%s.",
+                        uid, status, observed, previous)
                     return False
                 if old.status in ("completed", "failed", "cancelled") and status == "running":
                     return False
@@ -133,7 +146,7 @@ class MySQLEventStore:
                         old.submitted_at,
                         old.completed_at,
                     ):
-                        raise ValueError("Conflicting lifecycle snapshot")
+                        raise ValidationError("Conflicting lifecycle snapshot")
                     for key, value in job_metadata(job).items():
                         setattr(old, key, value)
                     return False
@@ -176,7 +189,7 @@ class MySQLEventStore:
                 .limit(10001)
             ).all()
             if len(payloads) > 10000:
-                raise ValueError(
+                raise ValidationError(
                     "Job exceeds 10000 events; pagination is required"
                 )
             return job.to_dict(), ordered_events(payloads)

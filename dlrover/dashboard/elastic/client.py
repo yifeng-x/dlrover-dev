@@ -20,6 +20,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from dlrover.python.common.elastic_logging import failure_detail, http_failure
+from dlrover.python.common.log import default_logger as logger
+
 
 class HTTPEventSink:
     def __init__(self, url, timeout=1):
@@ -53,18 +56,20 @@ class HTTPEventSink:
             try:
                 with urlopen(request, timeout=self.timeout) as response:
                     body = response.read(4097)
-                    if (
-                        len(body) > 4096
-                        or json.loads(body).get("recorded") is not True
-                    ):
+                    ack = json.loads(body) if len(body) <= 4096 else None
+                    if not isinstance(ack, dict) or ack.get("recorded") is not True:
                         raise ValueError("Invalid event acknowledgement")
                 return
             except HTTPError as exc:
+                logger.warning("Elastic event rejected, attempt=%d/2, %s.",
+                               attempt + 1, http_failure(exc))
                 if attempt or exc.code not in (408, 429, 500, 502, 503, 504):
                     raise RuntimeError(
                         "Event service rejected delivery"
                     ) from None
-            except (URLError, TimeoutError, OSError):
+            except (URLError, TimeoutError, OSError) as exc:
+                logger.warning("Elastic event request failed, attempt=%d/2, error=%s.",
+                               attempt + 1, failure_detail(exc))
                 if attempt:
                     raise RuntimeError("Event service unavailable") from None
 
@@ -95,19 +100,25 @@ class AsyncHTTPEventSink:
         ).encode("utf-8")
         if len(payload) > 1024 * 1024:
             self.dropped += 1
+            logger.warning("Elastic event dropped, reason=oversized, bytes=%d, dropped=%d.",
+                           len(payload), self.dropped)
             return
         try:
-            self._queue.put_nowait(payload)
+            self._queue.put_nowait((event.get("event_id"), payload))
         except queue.Full:
             self.dropped += 1
+            logger.warning("Elastic event dropped, reason=queue_full, event_id=%.128r, dropped=%d.",
+                           event.get("event_id"), self.dropped)
 
     def _run(self):
         while True:
-            payload = self._queue.get()
+            event_id, payload = self._queue.get()
             try:
                 self._client.send_payload(payload)
-            except Exception:
+            except Exception as exc:
                 # Never propagate delivery failures to control/recovery paths.
                 self.failed += 1
+                logger.warning("Elastic event delivery failed, event_id=%.128r, failed=%d, error=%s.",
+                               event_id, self.failed, failure_detail(exc))
             finally:
                 self._queue.task_done()

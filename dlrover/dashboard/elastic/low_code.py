@@ -6,6 +6,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
+from dlrover.python.common.elastic_logging import ValidationError, failure_detail
 from dlrover.python.common.log import default_logger as logger
 
 from .store import StoreUnavailable, finite
@@ -70,7 +71,7 @@ def finished_tasks(cluster, pool, start, end):
     except ValueError:
         valid_endpoint = False
     if not valid_endpoint:
-        logger.warning("Low-code finished task endpoint missing or invalid cluster=%r pool=%r", cluster, pool)
+        logger.warning("Low-code finished task endpoint missing or invalid, cluster=%r, pool=%r.", cluster, pool)
         raise LowCodeUnavailable("Low-code finished task endpoint is not configured")
     params = _date_params(cluster, start, end)
     try:
@@ -78,7 +79,7 @@ def finished_tasks(cluster, pool, start, end):
         tasks = {}
         for item in rows:
             if not isinstance(item, dict):
-                raise ValueError("Invalid platform task")
+                raise ValidationError("Invalid platform task")
             name = item.get("clusterName")
             if item.get("taskSource") != "low_code" or not isinstance(name, str) or not name:
                 continue
@@ -88,12 +89,12 @@ def finished_tasks(cluster, pool, start, end):
                 continue
             finish = timestamp(item.get("finishTime"))
             if finish is None:
-                raise ValueError("Missing finishTime")
+                raise ValidationError("Missing finishTime")
             if not start <= finish < end:
                 continue
             task_id = item.get("taskId")
             if not isinstance(task_id, str) or not task_id.strip():
-                raise ValueError("Missing taskId")
+                raise ValidationError("Missing taskId")
             wait = item.get("totalQueueTime")
             tasks[name, task_id] = dict(platform_task_id=task_id, platform_type="low_code",
                 name=item.get("taskName") or task_id, cluster=name,
@@ -102,12 +103,12 @@ def finished_tasks(cluster, pool, start, end):
                 last_queue_at=timestamp(item.get("lastQueueTime")),
                 queue_seconds=wait if finite(wait) and wait >= 0 else None,
                 schedule_type=item.get("scheduleType"), namespace="")
-        logger.info("Low-code finished tasks cluster=%r pool=%r start=%s end=%s received=%d selected=%d",
+        logger.info("Low-code finished tasks, cluster=%r, pool=%r, start=%s, end=%s, received=%d, selected=%d.",
                     cluster, pool, start, end, len(rows), len(tasks))
         return list(tasks.values())
     except (OSError, ValueError) as exc:
-        logger.warning("Low-code finished tasks query failed cluster=%r pool=%r start=%s end=%s error=%s status=%s",
-                       cluster, pool, start, end, type(exc).__name__, getattr(exc, "code", None))
+        logger.warning("Low-code finished tasks query failed, cluster=%r, pool=%r, start=%s, end=%s, error=%s.",
+                       cluster, pool, start, end, failure_detail(exc))
         raise LowCodeUnavailable("Low-code finished task query failed") from exc
 
 
@@ -119,10 +120,10 @@ def _platform_rows(url, params):
     with urlopen(request, timeout=8) as response:
         raw = response.read(16 * 1024 * 1024 + 1)
     if len(raw) > 16 * 1024 * 1024:
-        raise ValueError("Response too large")
+        raise ValidationError("Response too large")
     body = json.loads(raw)
     if not isinstance(body, dict) or body.get("returnCode") != "SUC0000" or not isinstance(body.get("body"), list):
-        raise ValueError("Invalid platform response")
+        raise ValidationError("Invalid platform response")
     return body["body"]
 
 
@@ -133,16 +134,18 @@ def queue_metrics(cluster, start, end):
     try:
         url = _platform_url(QUEUE_PATH)
         if not url:
+            logger.warning("Queue metrics skipped, cluster=%r, reason=endpoint_unset.", cluster)
             return empty
         if urlsplit(url).scheme not in ("http", "https"):
-            raise ValueError("Invalid queue endpoint")
+            raise ValidationError("Invalid queue endpoint")
         rows = _platform_rows(url, params)
         matches = [row for row in rows if isinstance(row, dict)
                    and (not cluster or row.get("clusterName") == cluster)]
+        logger.info("Queue metrics, cluster=%r, received=%d, matched=%d.", cluster, len(rows), len(matches))
         if not matches:
             return empty
         if cluster and len(matches) > 1:
-            raise ValueError("Duplicate cluster queue metrics")
+            raise ValidationError("Duplicate cluster queue metrics")
 
         def total(*fields):
             values = [row.get(field) for row in matches for field in fields]
@@ -156,6 +159,6 @@ def queue_metrics(cluster, start, end):
             gpus=total("commonQueueGpuCount", "elasticQueueGpuCount"),
         )
     except (OSError, ValueError) as exc:
-        logger.warning("Low-code queue query failed cluster=%r start=%s end=%s error=%s",
-                       cluster, start, end, type(exc).__name__)
+        logger.warning("Low-code queue query failed, cluster=%r, start=%s, end=%s, error=%s.",
+                       cluster, start, end, failure_detail(exc))
         return empty

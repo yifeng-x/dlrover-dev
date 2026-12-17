@@ -92,15 +92,17 @@ def test_manifest_internal_service_and_precreated_schema():
     assert "exec python -m dlrover.dashboard.elastic" in script
     assert "--host 0.0.0.0 --port 8080" in script
     assert "args" not in container
-    config = yaml.safe_load((root / "configmap.yaml").read_text())
-    assert yaml.safe_load(config["data"]["filter-options.yaml"]) == {}
+    config = yaml.safe_load((root / "elastic-dashboard-config.yaml").read_text())
+    assert config["metadata"]["name"] == container["envFrom"][0]["configMapRef"]["name"]
+    options = yaml.safe_load(config["data"]["filter-options.yaml"])
+    assert isinstance(options, dict) and all(isinstance(pools, list) for pools in options.values())
     volume, = pod["volumes"]
     assert volume["configMap"]["items"] == [{"key": "filter-options.yaml", "path": "filter-options.yaml"}]
     assert container["volumeMounts"] == [dict(name=volume["name"], mountPath="/etc/dlrover/dashboard", readOnly=True)]
     assert container["envFrom"] == [
         {"configMapRef": {"name": "elastic-dashboard-config"}}
     ]
-    config = yaml.safe_load((root / "configmap.yaml").read_text())["data"]
+    config = config["data"]
     assert (
         "DLROVER_MYSQL_USER" in config and "DLROVER_MYSQL_PASSWORD" in config
     )

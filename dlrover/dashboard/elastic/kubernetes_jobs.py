@@ -50,7 +50,7 @@ def reconcile(store, items, cluster, namespace, candidate_uids, now=None):
                             completed_at=timestamp(details.get("completionTime") or
                                 (completed or {}).get("lastTransitionTime")) if state == "completed" else None,
                             lifecycle_observed_at=now))
-        logger.info("Reconciled job_uid=%s status=%s elasticity_enabled=%s updated=%s",
+        logger.info("Reconciled, job_uid=%s, status=%s, elasticity_enabled=%s, updated=%s.",
                      uid, state, classification.get("elasticity_enabled", "preserved"), updated)
 
     for job in store.jobs(cluster=cluster, job_type="ElasticJob"):
@@ -64,11 +64,13 @@ def reconcile(store, items, cluster, namespace, candidate_uids, now=None):
                                 lifecycle_observed_at=now))
             if updated:
                 cancelled += 1
-                logger.info("Marked missing Kubernetes job cancelled job_uid=%s cluster=%s namespace=%s",
+                logger.info("Marked missing Kubernetes job cancelled, job_uid=%s, cluster=%s, namespace=%s.",
                     job["uid"], cluster, namespace)
                 
-    logger.info("Kubernetes reconciliation complete cluster=%s namespace=%s seen=%d cancelled=%d",
-                cluster, namespace, len(seen), cancelled)
+    logger.info("Kubernetes reconciliation complete, cluster=%r, namespace=%r, "
+                "candidates=%d, seen=%d, missing=%d, cancelled=%d.",
+                cluster, namespace, len(candidate_uids), len(seen),
+                len(candidate_uids) - len(seen), cancelled)
 
 
 def kubernetes_get(path, timeout):

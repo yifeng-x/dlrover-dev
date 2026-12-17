@@ -19,6 +19,7 @@ import os
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
+from dlrover.python.common.elastic_logging import ValidationError, failure_detail
 from dlrover.python.common.log import default_logger as logger
 
 from .aggregate import choice, num, positive_time
@@ -43,7 +44,7 @@ class PrometheusBenefits:
             or not parsed.netloc
             or parsed.username
         ):
-            raise ValueError("Invalid Prometheus URL")
+            raise ValidationError("Invalid Prometheus URL")
         self.url, self.token, self.timeout = url.rstrip("/"), token, timeout
 
     def latest(self, job):
@@ -64,7 +65,7 @@ class PrometheusBenefits:
         with urlopen(request, timeout=self.timeout) as response:
             body = response.read(2 * 1024 * 1024 + 1)
         if len(body) > 2 * 1024 * 1024:
-            raise ValueError("Prometheus response too large")
+            raise ValidationError("Prometheus response too large")
         return self.parse(json.loads(body), labels)
 
     @staticmethod
@@ -74,7 +75,7 @@ class PrometheusBenefits:
             body.get("status") != "success"
             or data.get("resultType") != "vector"
         ):
-            raise ValueError("Invalid Prometheus response")
+            raise ValidationError("Invalid Prometheus response")
         groups = {}
         for item in data.get("result", []):
             labels = item.get("metric", {})
@@ -95,7 +96,7 @@ class PrometheusBenefits:
             )
             value = item.get("value", [])
             if len(value) != 2:
-                raise ValueError("Invalid Prometheus value")
+                raise ValidationError("Invalid Prometheus value")
             name = labels.get("__name__", "")
             if not name.startswith(PREFIX):
                 continue
@@ -103,7 +104,7 @@ class PrometheusBenefits:
             field = name[len(PREFIX) :]
             # Multiple scrape targets must be deduplicated upstream, not summed.
             if field in group:
-                raise ValueError("Ambiguous Prometheus series")
+                raise ValidationError("Ambiguous Prometheus series")
             group[field] = num(float(value[1]))
             group["sample_at"] = max(
                 group.get("sample_at", 0), float(value[0])
@@ -183,10 +184,10 @@ class PrometheusBenefits:
         ))
         data = body["data"]
         if body["status"] != "success" or data["resultType"] != "matrix":
-            raise ValueError("Invalid utilization range response")
+            raise ValidationError("Invalid utilization range response")
         result = data["result"]
         if not isinstance(result, list) or len(result) > 1:
-            raise ValueError("Expected a single cluster utilization series")
+            raise ValidationError("Expected a single cluster utilization series")
         series = [None] * count
         samples = result[0]["values"] if result else []
         for timestamp, raw in samples:
@@ -215,7 +216,7 @@ class PrometheusBenefits:
                 if "total_gpus" in row:
                     row.setdefault("allocated_gpus", 0)
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            logger.warning("GPU device counts unavailable: %s", type(exc).__name__)
+            logger.warning("GPU device counts unavailable, error=%s.", failure_detail(exc))
 
         query = os.getenv("DLROVER_GPU_RESOURCE_QUERY", "").strip()
         if query:
@@ -224,7 +225,7 @@ class PrometheusBenefits:
                 for row, job_counts in zip(rows, jobs):
                     row.update(job_counts)
             except (OSError, ValueError, TypeError, KeyError) as exc:
-                logger.warning("GPU job counts unavailable: %s", type(exc).__name__)
+                logger.warning("GPU job counts unavailable, error=%s.", failure_detail(exc))
         metrics["resource_series"] = rows
         return metrics
 
@@ -232,7 +233,7 @@ class PrometheusBenefits:
     def _resource_samples(response, start_ms, step_ms, count, fields):
         data = response["data"]
         if response["status"] != "success" or data["resultType"] != "matrix":
-            raise ValueError("Invalid resource range response")
+            raise ValidationError("Invalid resource range response")
         rows = [{} for _ in range(count)]
         seen = set()
         for series in data["result"]:
@@ -240,7 +241,7 @@ class PrometheusBenefits:
             if field not in fields:
                 continue
             if field in seen:
-                raise ValueError("Multiple resource series for one count")
+                raise ValidationError("Multiple resource series for one count")
             seen.add(field)
             for timestamp, raw in series["values"]:
                 index, remainder = divmod(round(float(timestamp) * 1000) - start_ms, step_ms)
@@ -261,7 +262,7 @@ class PrometheusBenefits:
         with urlopen(request, timeout=self.timeout) as response:
             body = response.read(limit + 1)
         if len(body) > limit:
-            raise ValueError("Prometheus response too large")
+            raise ValidationError("Prometheus response too large")
         return json.loads(body)
 
     @staticmethod
@@ -271,7 +272,7 @@ class PrometheusBenefits:
             body.get("status") != "success"
             or data.get("resultType") != "matrix"
         ):
-            raise ValueError("Invalid Prometheus range response")
+            raise ValidationError("Invalid Prometheus range response")
         groups = {}
         for item in data.get("result", []):
             labels = item.get("metric", {})
@@ -283,7 +284,7 @@ class PrometheusBenefits:
             name = labels.get("__name__", "")
             group = groups.setdefault(target, {})
             if name in group:
-                raise ValueError("Ambiguous Prometheus GPU series")
+                raise ValidationError("Ambiguous Prometheus GPU series")
             group[name] = {
                 float(t): num(float(v)) for t, v in item.get("values", [])
             }
@@ -325,8 +326,8 @@ class PrometheusBenefits:
                 missing_points += 1
             points.append(dict(at=at, gpus=gpus, throughput=None))
         logger.info(
-            "GPU history job_uid=%r window=[%s,%s] step=%s targets=%d points=%d "
-            "missing_points=%d stale_candidates=%d conflicting_points=%d",
+            "GPU history, job_uid=%r, window=[%s,%s], step=%s, targets=%d, points=%d, "
+            "missing_points=%d, stale_candidates=%d, conflicting_points=%d.",
             expected.get("job_uid"), start, end, step, len(groups), len(points),
             missing_points, stale_candidates, conflicts,
         )

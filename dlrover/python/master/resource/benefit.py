@@ -17,13 +17,17 @@ from urllib.parse import urlparse
 
 import requests
 
+from dlrover.python.common.elastic_logging import ValidationError, failure_detail, response_code
 from dlrover.python.master.resource.benefit_log import BenefitLogger
 from dlrover.python.master.resource.swanlab import (
     SwanLabTrainingMetrics,
     TrainingMetricsUnavailable,
 )
 
-class InvalidSnapshot(ValueError):
+_evaluation_log = BenefitLogger("evaluation")
+
+
+class InvalidSnapshot(ValidationError):
     pass
 
 
@@ -202,8 +206,11 @@ def evaluate(snapshot, request, now, max_age=60, min_window=30,
             "positive" if positive else "negative",
             "gain_above_threshold" if positive else "insufficient_gain", values,
         )
-    except (KeyError, TypeError, AttributeError, ValueError, ArithmeticError):
+    except (KeyError, TypeError, AttributeError, ValueError, ArithmeticError) as exc:
         # Do not include arbitrary provider text in logs/metric labels.
+        _evaluation_log.emit("invalid_evidence", level="warning",
+                             repeat_key=failure_detail(exc), error=failure_detail(exc),
+                             request_id=request.get("request_id") if isinstance(request, dict) else None)
         return BenefitResult("unknown", "invalid_or_missing_evidence")
 
 
@@ -256,6 +263,10 @@ class BenefitGuard:
         self.last_request = None
         self.last_snapshot = None
         self.last_result = BenefitResult("unknown", "not_evaluated")
+        if self.mode != "off":
+            self._log.emit("guard_configured", level="info" if self.valid else "warning",
+                           job_uid=self.job.get("job_uid"), valid=self.valid,
+                           endpoint_configured=bool(self.url))
 
     @staticmethod
     def resource(group):
@@ -379,6 +390,8 @@ class BenefitGuard:
                     plan_id=plan_id, 
                     request_id=request["request_id"],
                     http_status=response.status_code,
+                    response_code=(response_code(getattr(response, "content", None))
+                                   if response.status_code != 200 else None),
                     duration_ms=round((time.monotonic() - http_started) * 1000, 3),
                 )
                 if response.status_code != 200:
@@ -409,6 +422,6 @@ class BenefitGuard:
                 repeat_key=(plan_id, type(error).__name__),
                 plan_id=plan_id, 
                 request_id=(self.last_request or {}).get("request_id"),
-                error_type=type(error).__name__
+                error_type=type(error).__name__, detail=failure_detail(error)
             )
             return BenefitResult("unknown", "http_or_payload_error")

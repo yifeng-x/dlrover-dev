@@ -59,7 +59,7 @@ def classify_job(job, *, master_enabled=None):
         "master_args" if master_enabled is not None else "master_template"
     )
     log = logger.warning if enabled is None else logger.debug
-    log("Job classification job_uid=%s job_type=%s source=%s elasticity_enabled=%s",
+    log("Job classification, job_uid=%s, job_type=%s, source=%s, elasticity_enabled=%s.",
         metadata.get("uid"), kind, source, enabled)
     platform_id = (metadata.get("labels") or {}).get("low_code_platform_task_id")
     if isinstance(platform_id, str) and platform_id.strip():

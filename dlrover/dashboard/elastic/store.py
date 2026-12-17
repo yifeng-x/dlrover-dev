@@ -18,8 +18,11 @@ import math
 import re
 import time
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
+
+from dlrover.python.common.elastic_logging import ValidationError, database_reason
+from dlrover.python.common.log import default_logger as logger
 
 
 def finite(value):
@@ -40,7 +43,7 @@ def platform_times(submitted, completed, queued, pool, uid):
 
 def text(value, name):
     if not isinstance(value, str) or not value.strip() or len(value) > 512:
-        raise ValueError("Invalid " + name)
+        raise ValidationError("Invalid " + name)
     return value
 
 
@@ -50,12 +53,12 @@ class StoreUnavailable(RuntimeError):
 
 def event_values(event):
     if not isinstance(event, dict) or event.get("schema_version") != 1:
-        raise ValueError("Invalid event schema")
+        raise ValidationError("Invalid event schema")
     event_id = text(event.get("event_id"), "event_id")
     text(event.get("event_type"), "event_type")
     at = event.get("occurred_at")
     if not finite(at) or at < 0 or not isinstance(event.get("job"), dict):
-        raise ValueError("Invalid event timestamp/job")
+        raise ValidationError("Invalid event timestamp/job")
     for key in (
         "plan_id",
         "request_id",
@@ -69,12 +72,12 @@ def event_values(event):
         if event.get(key) is not None:
             text(event[key], key)
     if event["event_type"] == "gpu_sample":
-        raise ValueError("GPU samples are collected by Prometheus")
+        raise ValidationError("GPU samples are collected by Prometheus")
     payload = json.dumps(
         event, sort_keys=True, ensure_ascii=False, allow_nan=False
     )
     if len(payload.encode("utf-8")) > 1024 * 1024:
-        raise ValueError("Event exceeds 1 MiB")
+        raise ValidationError("Event exceeds 1 MiB")
     return event_id, seconds(at), payload
 
 
@@ -88,25 +91,26 @@ def ordered_events(payloads):
 
 def lifecycle_values(job):
     if not isinstance(job, dict):
-        raise ValueError("Invalid job")
+        raise ValidationError("Invalid job")
     status = job.get("status", "unknown")
     if status not in ("running", "completed", "failed", "cancelled", "unknown"):
-        raise ValueError("Invalid lifecycle status")
+        raise ValidationError("Invalid lifecycle status")
     submitted, completed, observed = (
         job.get(k)
         for k in ("submitted_at", "completed_at", "lifecycle_observed_at")
     )
-    for value in (submitted, completed, observed):
+    for field in ("submitted_at", "completed_at", "lifecycle_observed_at"):
+        value = job.get(field)
         if value is not None and (not finite(value) or value < 0):
-            raise ValueError("Invalid lifecycle timestamp")
+            raise ValidationError("Invalid lifecycle timestamp: " + field)
     if observed is None:
-        raise ValueError("lifecycle_observed_at is required")
+        raise ValidationError("lifecycle_observed_at is required")
     if completed is not None and (
         status != "completed"
         or submitted is not None
         and completed < submitted
     ):
-        raise ValueError("Invalid completed lifecycle")
+        raise ValidationError("Invalid completed lifecycle")
     job_metadata(job)
     return status, seconds(submitted), seconds(completed), seconds(observed)
 
@@ -125,11 +129,11 @@ def job_metadata(job):
     if result.get("job_type") == "Job":
         result["job_type"] = "Common"
     if result.get("job_type") not in (None, "Common", "ElasticJob"):
-        raise ValueError("Invalid job_type")
+        raise ValidationError("Invalid job_type")
     if "elasticity_enabled" in job:
         value = job["elasticity_enabled"]
         if value is not None and not isinstance(value, bool):
-            raise ValueError("elasticity_enabled must be boolean or null")
+            raise ValidationError("elasticity_enabled must be boolean or null")
         result["elasticity_enabled"] = value
     return result
 
@@ -220,14 +224,15 @@ class EventStore:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=1)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
         try:
-            with db:
-                yield db
-        finally:
-            db.close()
+            with closing(sqlite3.connect(self.path, timeout=1)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA foreign_keys=ON")
+                with db:
+                    yield db
+        except sqlite3.Error as exc:
+            logger.error("SQLite failure, reason=%s.", database_reason(exc))
+            raise
 
     @staticmethod
     def _job(db, job):
@@ -237,7 +242,12 @@ class EventStore:
         name = text(job.get("job_name") or uid, "job_name")
         old = db.execute("SELECT * FROM jobs WHERE uid=?", (uid,)).fetchone()
         if old and (old["cluster"], old["namespace"]) != (cluster, namespace):
-            raise ValueError("Job UID collision across cluster/namespace")
+            logger.warning(
+                "Job identity conflict, job_uid=%r, db_cluster=%r, db_namespace=%r, "
+                "incoming_cluster=%r, incoming_namespace=%r.",
+                uid, old["cluster"], old["namespace"], cluster, namespace,
+            )
+            raise ValidationError("Job UID collision across cluster/namespace")
         db.execute(
             "INSERT OR IGNORE INTO jobs(uid,name,cluster,namespace) VALUES(?,?,?,?)",
             (uid, name, cluster, namespace),
@@ -256,7 +266,7 @@ class EventStore:
             ).fetchone()
             if old:
                 if old["payload"] != payload:
-                    raise ValueError("Conflicting event_id")
+                    raise ValidationError("Conflicting event_id")
                 return False
             uid = self._job(db, event["job"])
             db.execute(
@@ -276,6 +286,9 @@ class EventStore:
             ).fetchone()
             if old["lifecycle_observed_at"] is not None:
                 if observed < old["lifecycle_observed_at"]:
+                    log = logger.debug if status == "running" else logger.warning
+                    log("Stale lifecycle ignored, job_uid=%r, status=%s, observed=%s, previous=%s.",
+                        uid, status, observed, old["lifecycle_observed_at"])
                     return False
                 if old["status"] in ("completed", "failed", "cancelled") and status == "running":
                     return False
@@ -285,7 +298,7 @@ class EventStore:
                         old["submitted_at"],
                         old["completed_at"],
                     ):
-                        raise ValueError("Conflicting lifecycle snapshot")
+                        raise ValidationError("Conflicting lifecycle snapshot")
                     for key, value in job_metadata(job).items():
                         db.execute(f"UPDATE jobs SET {key}=? WHERE uid=?", (value, uid))
                     return False
@@ -305,7 +318,7 @@ class EventStore:
 
     def jobs(self, **filters):
         if filters.keys() - {"cluster", "resource_pool", "job_type"}:
-            raise ValueError("Invalid job filter")
+            raise ValidationError("Invalid job filter")
         where = " AND ".join(k + "=?" for k in filters)
         with self.connect() as db:
             return [
@@ -325,7 +338,7 @@ class EventStore:
                 (uid,),
             ).fetchall()
             if len(rows) > 10000:
-                raise ValueError(
+                raise ValidationError(
                     "Job exceeds 10000 events; pagination is required"
                 )
             return dict(job), ordered_events(row[0] for row in rows)
@@ -367,4 +380,4 @@ def create_store(storage="mysql", path=None, environ=None):
         return MySQLEventStore.from_env(environ)
     if storage == "sqlite" and path:
         return EventStore(path)
-    raise ValueError("SQLite requires a path; storage must be mysql or sqlite")
+    raise ValidationError("SQLite requires a path; storage must be mysql or sqlite")

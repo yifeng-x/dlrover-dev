@@ -18,6 +18,8 @@ import os
 from sqlalchemy import URL, create_engine
 from sqlalchemy.orm import sessionmaker
 
+from dlrover.python.common.elastic_logging import ValidationError
+
 
 class Database:
     def __init__(self, url, connect_args=None):
@@ -52,15 +54,18 @@ class Database:
         def required(name):
             value = env.get("DLROVER_MYSQL_" + name)
             if not value:
-                raise ValueError("Missing DLROVER_MYSQL_" + name)
+                raise ValidationError("Missing DLROVER_MYSQL_" + name)
             return value
 
         host, user, password, database = (
             required(key) for key in ("HOST", "USER", "PASSWORD", "DATABASE")
         )
-        port = int(env.get("DLROVER_MYSQL_PORT", "3306"))
+        try:
+            port = int(env.get("DLROVER_MYSQL_PORT", "3306"))
+        except ValueError:
+            raise ValidationError("Invalid MySQL port") from None
         if not 1 <= port <= 65535:
-            raise ValueError("Invalid MySQL port")
+            raise ValidationError("Invalid MySQL port")
         # URL.create handles reserved characters in credentials without quoting.
         url = URL.create(
             "mysql+pymysql",

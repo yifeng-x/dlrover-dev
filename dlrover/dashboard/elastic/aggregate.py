@@ -16,6 +16,7 @@
 import time
 from collections import defaultdict
 
+from dlrover.python.common.elastic_logging import ValidationError, failure_detail
 from dlrover.python.common.log import default_logger as logger
 
 from .jct import durations, estimate_baseline, statistics
@@ -416,19 +417,22 @@ class DashboardService:
 
     def jobs(self, **filters):
         now = self.clock()
-        return {"items": [
+        items = [
             dict(public_job(job), actual_seconds=durations(job, now)["actual_seconds"])
             for job in map(task_timing, self.store.jobs(**filters))
-        ]}
+        ]
+        logger.info("Dashboard jobs listed, cluster=%r, pool=%r, count=%d.",
+                    filters.get("cluster"), filters.get("resource_pool"), len(items))
+        return {"items": items}
 
     def jct_statistics(self, cluster=None, namespace=None, submitted_from=None, submitted_to=None, elasticity_enabled=None):
         if (submitted_from is None) != (submitted_to is None):
-            raise ValueError("Both submission bounds are required")
+            raise ValidationError("Both submission bounds are required")
         if submitted_from is not None and not (
             finite(submitted_from) and finite(submitted_to)
             and 0 <= submitted_from < submitted_to
         ):
-            raise ValueError("Invalid submission range")
+            raise ValidationError("Invalid submission range")
         jobs = [
             job
             for job in self.store.jobs()
@@ -438,7 +442,7 @@ class DashboardService:
         scoped = len(jobs)
         unknown_config = sum(j.get("elasticity_enabled") is None for j in jobs)
         if elasticity_enabled not in (None, "true", "false"):
-            raise ValueError("Invalid elasticity filter")
+            raise ValidationError("Invalid elasticity filter")
         if elasticity_enabled is not None:
             enabled = elasticity_enabled == "true"
             jobs = [j for j in jobs if j.get("elasticity_enabled") is not None
@@ -458,8 +462,8 @@ class DashboardService:
         )
 
         logger.info(
-            "JCT statistics cluster=%r namespace=%r elasticity_enabled=%s window=[%s,%s) "
-            "scoped=%d unknown_config=%d matching_config=%d total_jobs=%d measured_jobs=%d unassigned_jobs=%d",
+            "JCT statistics, cluster=%r, namespace=%r, elasticity_enabled=%s, window=[%s,%s), "
+            "scoped=%d, unknown_config=%d, matching_config=%d, total_jobs=%d, measured_jobs=%d, unassigned_jobs=%d.",
             cluster, namespace, elasticity_enabled, submitted_from, submitted_to, scoped, unknown_config, group_size,
             result["total_jobs"], result["measured_jobs"], missing,
         )
@@ -506,7 +510,7 @@ class DashboardService:
                     )
                 points = self.prometheus.gpu_history(job, start, min(end, now))
             except Exception as exc:
-                logger.warning("Prometheus GPU history query failed job_uid=%r error=%s", uid, type(exc).__name__)
+                logger.warning("Prometheus GPU history query failed, job_uid=%r, error=%s.", uid, failure_detail(exc))
                 missing.append("Prometheus GPU 时序查询暂不可用")
         else:
             missing.append("未配置 DLROVER_PROMETHEUS_URL，GPU 时序不可用")
@@ -523,7 +527,7 @@ class DashboardService:
             try:
                 latest = self.prometheus.latest(job)
             except Exception as exc:
-                logger.warning("Prometheus benefit query failed job_uid=%r error=%s", uid, type(exc).__name__)
+                logger.warning("Prometheus benefit query failed, job_uid=%r, error=%s.", uid, failure_detail(exc))
                 missing.append("Prometheus 收益查询暂不可用")
         evaluation_source = "events" if evaluated else "prometheus" if latest else "unavailable"
         if latest is None:
@@ -549,8 +553,8 @@ class DashboardService:
                 ),
             )
         logger.info(
-            "Dashboard aggregated job_uid=%r status=%s records=%d plans=%d gpu_points=%d "
-            "throughput_windows=%d jct=%s baseline=%s evaluation_source=%s",
+            "Dashboard aggregated, job_uid=%r, status=%s, records=%d, plans=%d, gpu_points=%d, "
+            "throughput_windows=%d, jct=%s, baseline=%s, evaluation_source=%s.",
             uid, job["status"], len(raw), len(plans), len(points), len(windows),
             jct["measurement_status"], baseline["baseline_source"], evaluation_source,
         )
