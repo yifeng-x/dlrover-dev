@@ -216,11 +216,26 @@ function MetricTip({title, sections}: {title:string; sections:Record<string, Rea
   </FormulaTip>;
 }
 
+const gpuAxisLevels = [1, 2, 5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100];
+
+export function gpuAxisTicks(autoScale: boolean, ...visibleSeries: {value:number|null}[][]) {
+  if (!autoScale) return [0, 25, 50, 75, 100];
+  let peak = 0;
+  for (const samples of visibleSeries) {
+    for (const {value} of samples) {
+      if (value !== null && Number.isFinite(value)) peak = Math.max(peak, value);
+    }
+  }
+  const upper = gpuAxisLevels.find(level => level >= peak * 1.15) ?? 100;
+  return Array.from({length: 6}, (_, i) => i * upper / 5);
+}
+
 function GpuTrend({baselineLabel,current,baseline,start,end,real,markers}:{markers:TrendMarker[];baselineLabel:string;real?:{resources?:Metrics['resource_series'];mockLabel:string;current:(number|null)[];baseline:(number|null)[]};current:number|null;baseline:number|null;start:number;end:number}){
   const duration=end-start;
   const gradient=useId();
   const [showBaseline,setBaseline]=useState(true);
   const [showEvents,setEvents]=useState(true);
+  const [autoScale,setAutoScale]=useState(true);
   const [showArea,setArea]=useState(true);
   const panelRef=useRef<HTMLElement>(null);
   const [chartWidth,setChartWidth]=useState(675);
@@ -246,14 +261,16 @@ function GpuTrend({baselineLabel,current,baseline,start,end,real,markers}:{marke
   const currentValues=values('current'), baselineValues=values('baseline');
   const points=Array.from(new Set([...currentValues.keys(),...(showBaseline?baselineValues.keys():[])])).sort((a,b)=>a-b)
     .map(fraction=>({fraction,x:50+600*fraction,current:currentValues.get(fraction)??null,baseline:baselineValues.get(fraction)??null}));
-  const y=(value:number)=>132-value*1.12;
+  const visibleKeys=keys.filter(key=>key==='current'||showBaseline);
+  const yTicks=gpuAxisTicks(autoScale,...visibleKeys.map(key=>series[key]));
+  const yMax=yTicks[yTicks.length-1];
+  const y=(value:number)=>132-112*value/yMax;
   function curve(key:typeof keys[number]){
     return series[key].map((p,i)=>p.value===null?'':(i===0||series[key][i-1].value===null?'M':'L')+
       (50+600*p.fraction)+','+y(p.value)).join(' ');
   }
   const hasBaseline=series.baseline.some(p=>p.value!==null);
   const hasCurrent=series.current.some(p=>p.value!==null);
-  const visibleKeys=keys.filter(key=>key==='current'||showBaseline);
   const area:string[]=[];
   let segment:string[]=[];
   let firstX=0,lastX=0;
@@ -312,9 +329,15 @@ function GpuTrend({baselineLabel,current,baseline,start,end,real,markers}:{marke
       <label><input type="checkbox" checked={showBaseline} onChange={e=>setBaseline(e.target.checked)}/>对比基线</label>
       <label><input type="checkbox" checked={showEvents} onChange={e=>setEvents(e.target.checked)}/>弹性事件</label>
       <label><input type="checkbox" checked={showArea} onChange={e=>setArea(e.target.checked)}/>面积填充</label>
+      <div className="gpu-axis">
+        <label><input type="checkbox" checked={autoScale} onChange={e=>setAutoScale(e.target.checked)}/>纵轴自适应</label>
+        <FormulaTip label="查看纵轴自适应说明">
+          勾选后，纵轴从 0% 开始，上限根据可见曲线的最大值自动调整。开启对比基线时，两条曲线共用同一范围。取消勾选后，纵轴固定为 0～100%。
+        </FormulaTip>
+      </div>
     </div>{!hasCurrent&&!(showBaseline&&hasBaseline)?<p className="trend-empty">当前周期暂无 GPU 平均使用率采样</p>:
-    <div className="gpu-plot"><svg viewBox={`0 -30 675 ${30+(angled ? Math.ceil(labelY+labelWidth*0.25+12) : 162)}`} role="img" aria-label="GPU 平均使用率，按周期内经过时间对齐">
-      {[0,25,50,75,100].map(n=><g key={n}><text x="42" y={136-n*1.12} textAnchor="end">{n}%</text><path d={`M50 ${132-n*1.12}h600`} stroke="#dce2e8" strokeDasharray="1 4" strokeLinecap="round" vectorEffect="non-scaling-stroke"/></g>)}
+    <div className="gpu-plot"><svg viewBox={`0 -30 675 ${30+(angled ? Math.ceil(labelY+labelWidth*0.25+12) : 162)}`} role="img" aria-label={`GPU 平均使用率，纵轴 0～${yMax}%，按周期内经过时间对齐`}>
+      {yTicks.map(n=><g key={n}><text x="42" y={y(n)+4} textAnchor="end">{n}%</text><path d={`M50 ${y(n)}h600`} stroke="#dce2e8" strokeDasharray="1 4" strokeLinecap="round" vectorEffect="non-scaling-stroke"/></g>)}
       {showArea&&<><defs><linearGradient id={gradient} x2="0" y2="1"><stop stopColor="#4a80d8" stopOpacity=".22"/><stop offset="1" stopColor="#4a80d8" stopOpacity=".02"/></linearGradient></defs>
         <path d={area.join(' ')} fill={`url(#${gradient})`}/></>}
       {visibleKeys.map(key=><g key={key}>

@@ -229,9 +229,16 @@
 .gpu-trend-title [role=tooltip] b { display: block; }
 .overview .formula-tip code { overflow-wrap: anywhere; }
 
-.gpu-controls{display:flex;flex-wrap:wrap;gap:6px 16px;margin:4px 0 10px}
+.gpu-controls{display:flex;container-type:inline-size;position:relative;flex-wrap:wrap;gap:6px 16px;margin:4px 0 10px}
 .gpu-controls label{display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer}
 .gpu-controls input{width:15px;height:15px;margin:0;accent-color:#202832}
+.gpu-axis{display:inline-flex;align-items:center;position:relative;gap:2px}
+.cluster-page .gpu-axis .formula-tip button{min-height:24px;padding:3px}
+.gpu-axis [role=tooltip]{left:auto;right:0;z-index:2;line-height:1.55}
+@container (max-width:440px){
+  .gpu-axis{position:static}
+  .gpu-axis [role=tooltip]{left:0;width:100%}
+}
 .gpu-trend{--gpu-baseline:#833e88}
 .comparison-key.gpu-key{justify-content:center}
 .gpu-key i:not(.current){height:0;background:none;border-top:2px dashed var(--gpu-baseline)}
