@@ -72,12 +72,15 @@ class Handler(BaseHTTPRequestHandler):
                 body.get("code", body.get("status")), elapsed_ms,
             )
         elif "inserted" in body:
-            logger.info(
+            # Ingest already logs the job and event details.
+            logger.debug(
                 "Elastic API, method=%s, operation=%s, status=%d, inserted=%s, elapsed_ms=%.1f.",
                 self.command, self.operation, status, body["inserted"], elapsed_ms,
             )
         elif self.operation not in ("healthz", "readyz"):
-            logger.info(
+            polling = self.operation in ("filter-options", "task-sync-status")
+            log = logger.debug if polling else logger.info
+            log(
                 "Elastic API, method=%s, operation=%s, status=%d, elapsed_ms=%.1f.",
                 self.command, self.operation, status, elapsed_ms,
             )
@@ -287,7 +290,8 @@ class Handler(BaseHTTPRequestHandler):
                 if path.endswith("/events")
                 else store.register(value)
             )
-            log = logger.info if inserted else logger.debug
+            heartbeat = self.operation == "job-snapshots" and state_name == "running"
+            log = logger.info if inserted and not heartbeat else logger.debug
             log("Dashboard ingest, operation=%s, job_uid=%r, state=%.64r, changed=%s.",
                 self.operation, uid, state_name, inserted)
             self.send_json(200, {"recorded": True, "inserted": inserted})

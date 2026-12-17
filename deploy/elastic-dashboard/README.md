@@ -45,7 +45,9 @@ kubectl -n dlrover logs deploy/elastic-dashboard -c api --since=10m | grep filte
 
 `DLROVER_FILTER_OPTIONS_FILE` 指定后端容器内可读的 **文件路径**。默认挂载使用整个目录，ConfigMap 卷同步后，下次请求即可看到新映射。若覆盖路径，请确保文件挂载到对应位置；单文件 `subPath` 挂载不会接收后续更新。通过 ConfigMap 的 `envFrom` 修改路径变量后，执行 `kubectl -n dlrover rollout restart deployment/elastic-dashboard` 让新 Pod 获取环境变量。
 
-请求筛选接口后，后端日志中的 `file missing` 表示路径下找不到文件，`mapping is empty` 表示读到了空映射，`loaded` 列出集群及资源池数量。空文件、格式错误或读取失败会返回 HTTP 503，日志中包含路径和原因。
+每个 API 进程首次读取、配置路径或有效选项变化、读取异常恢复时，会以 INFO 记录 `loaded`（集群及资源池数量）或 `mapping is empty`（空映射）。文件缺失时首次记录 WARNING（`file missing`）。配置不变时，重复读取和完整选项列表仅记录 DEBUG，因此最近 10 分钟内可能没有相关 INFO 日志。空文件、格式错误或读取失败会返回 HTTP 503，日志中包含路径和原因。
+
+筛选选项和任务同步进度的成功轮询、运行中任务的快照上报（含首次）、事件和快照写入的成功访问日志均为 DEBUG。新增事件和任务终态仍通过 `Dashboard ingest` 记录 INFO。HTTP 错误仍记录 WARNING。
 
 ## 部署与接入
 
