@@ -57,9 +57,16 @@ def preview(service, form):
     if kind == "enabled" and not any(enabled for _, enabled in switches.values()):
         raise ValueError("该周期未发现明确开启弹性的任务，请核对基线类型和周期")
 
+    # Freeze event annotations with the samples so later runs cannot change them.
+    markers = [
+        dict(at=event["occurred_at"], kind=event["type"], job=activity["name"])
+        for activity in period["activity"].values()
+        for event in activity["scaling_records"]
+    ]
+    markers.sort(key=lambda marker: (marker["at"], marker["job"], marker["kind"]))
     snapshot = dict(cluster=cluster, resource_pool=pool, name=name, kind=kind,
                     strategy=strategy, source="manual", start=start, end=end,
-                    metrics=period["metrics"],
+                    metrics=dict(period["metrics"], gpu_markers=markers),
                     version=1
                 )
     snapshot["cutoff"] = cutoff

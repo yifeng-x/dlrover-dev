@@ -71,6 +71,9 @@ def test_snapshot_counts_adjustments_once_and_keeps_queue_evidence(tmp_path, pla
                 strategy="v1", name="snapshot", confirmed=True)
     snapshot = preview(DashboardService(store, clock=lambda: 80), form)
     assert snapshot["metrics"]["effective_events"] == 1
+    marker, = snapshot["metrics"]["gpu_markers"]
+    assert marker["job"] == "training" and marker["kind"] == "expand"
+    assert 5 <= marker["at"] < 75
     assert snapshot["metrics"]["queue_p50_seconds"] == 17
     assert store.save_baseline(snapshot)["metrics"] == snapshot["metrics"]
 
@@ -135,7 +138,7 @@ def test_finished_task_contract_and_aggregation(tmp_path, monkeypatch):
     assert persisted.jobs(cluster="other", job_type="ElasticJob")["items"] == []
     snapshot = preview(service, dict(name="v1", kind="enabled", cluster="cluster01",
                        confirmed=True, strategy="v1", start=start, end=end))
-    assert snapshot["metrics"] == metrics
+    assert snapshot["metrics"] == dict(metrics, gpu_markers=[])
     unlinked = period_metrics(DashboardService(EventStore(tmp_path / "empty.db")),
                               "cluster01", "", start, end, end)
     assert [(j["job_type"], j["dlrover_uid"]) for j in unlinked["jobs"]] == [

@@ -67,29 +67,33 @@ export function TrendPlot({ data, events, selected, onSelect, start, end }: Tren
   const maxGpu = Math.max(1, ...points.map(p => p.gpus ?? 0));
   const maxSpeed = Math.ceil(Math.max(1, ...points.map(p => p.throughput ?? 0), ...windows.flatMap(w => [overlaps(w.start,w.end) ? w.throughput : 0, visible(w.evaluated_at) ? w.candidate ?? 0 : 0])) / 2) * 2;
   const y = (v: number, gpu: boolean) => gpu ? 112 - v / maxGpu * 65 : 244 - v / maxSpeed * 90;
-  function path(key: 'gpus' | 'throughput') {
-    let d = '', active = false;
-    for (const p of points) {
-      const v = p[key];
-      if (!finite(v)) { active = false; continue; }
-      d += !active ? `M${x(p.at)},${y(v, key === 'gpus')}` : key === 'gpus' ? `H${x(p.at)}V${y(v, true)}` : `L${x(p.at)},${y(v,false)}`;
-      active = true;
+  function seriesPlot(key: 'gpus' | 'throughput') {
+    const gpu = key === 'gpus';
+    const floor = gpu ? 112 : 244;
+    const color = gpu ? '#8554ef' : '#1769ff';
+    const lines: string[] = [], areas: string[] = [];
+    const isolated: { x: number; y: number }[] = [];
+    let segment: { x: number; y: number }[] = [];
+    function closeSegment() {
+      if (segment.length === 1) isolated.push(segment[0]);
+      if (segment.length > 1) {
+        const line = segment.map((p,i) => `${i ? 'L' : 'M'}${p.x},${p.y}`).join(' ');
+        lines.push(line);
+        areas.push(`${line} L${segment[segment.length-1].x},${floor} L${segment[0].x},${floor} Z`);
+      }
+      segment = [];
     }
-    return d;
-  }
-  // Close each observed segment independently so missing samples stay gaps.
-  function area(key: 'gpus' | 'throughput') {
-    const floor = key === 'gpus' ? 112 : 244;
-    let d = '', segment = '', first = 0, last = 0;
-    const close = () => { if (segment) d += `${segment}L${last},${floor}L${first},${floor}Z`; segment = ''; };
     for (const p of points) {
-      if (!finite(p[key])) { close(); continue; }
-      const px = x(p.at), py = y(p[key], key === 'gpus');
-      if (!segment) { first = px; segment = `M${px},${py}`; }
-      else segment += key === 'gpus' ? `H${px}V${py}` : `L${px},${py}`;
-      last = px;
+      const value = p[key];
+      if (finite(value)) segment.push({ x: x(p.at), y: y(value, gpu) });
+      else closeSegment();
     }
-    close(); return d;
+    closeSegment();
+    return <g stroke={color}>
+      <path d={areas.join(' ')} stroke="none" fill={color} fillOpacity=".10"/>
+      <path d={lines.join(' ')} fill="none" strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinejoin="round"/>
+      {isolated.map((p,i) => <circle key={i} cx={p.x} cy={p.y} r="2.7" fill="white" strokeWidth="1.5"/>)}
+    </g>;
   }
   const laneRights: number[] = [];
   function marker(at: number, label: string, color: string, key: string, id?: string) {
@@ -132,11 +136,8 @@ export function TrendPlot({ data, events, selected, onSelect, start, end }: Tren
       <text transform="translate(24 80) rotate(-90)" textAnchor="middle" className="axis-title">GPU 数</text>
       <text transform="translate(24 199) rotate(-90)" textAnchor="middle" className="axis-title">吞吐（{data.series.work_unit}/s）</text>
       <g clipPath="url(#plot)">{events.filter(e => finite(e.interruption_start) && finite(e.interruption_end) && overlaps(e.interruption_start, e.interruption_end)).map(e => <g key={e.id}><rect x={x(Math.max(start,e.interruption_start!))} y="30" width={Math.max(0,x(Math.min(end,e.interruption_end!))-x(Math.max(start,e.interruption_start!)))} height="216" fill="#fff2d8" opacity=".85"/><text x={x(Math.max(start,e.interruption_start!))+4} y="42" fill="#ad6900">{e.interruption_basis==='control_estimate'?'控制阶段估算':'中断'} {fmt(e.interruption_seconds,'s')}</text></g>)}
-      <path d={area('gpus')} fill="#8554ef" fillOpacity=".10"/><path d={area('throughput')} fill="#1769ff" fillOpacity=".10"/>
-      <path d={path('gpus')} fill="none" stroke="#8554ef" strokeWidth="2.5"/><path d={path('throughput')} fill="none" stroke="#1769ff" strokeWidth="2.5"/>
-      {(['gpus','throughput'] as const).map(key => <g key={key} stroke={key==='gpus'?'#8554ef':'#1769ff'} fill="white" strokeWidth="1.5">
-        {points.map((p,i) => finite(p[key]) && <circle key={i} cx={x(p.at)} cy={y(p[key],key==='gpus')} r="2.7"/>)}
-      </g>)}
+      {seriesPlot('gpus')}
+      {seriesPlot('throughput')}
       <g style={{cursor:'crosshair'}} onPointerMove={event => {
         const svg = event.currentTarget.ownerSVGElement;
         const matrix = svg?.getScreenCTM();
@@ -146,8 +147,8 @@ export function TrendPlot({ data, events, selected, onSelect, start, end }: Tren
       }} onPointerLeave={() => setHover(null)} onPointerCancel={() => setHover(null)}>
       <rect x="90" y="30" width="688" height="216" fill="transparent"/>
       {windows.map((w,i) => <g key={i}>
-        {overlaps(w.start,w.end) && <line x1={x(Math.max(start,w.start))} x2={x(Math.min(end,w.end))} y1={y(w.throughput,false)} y2={y(w.throughput,false)} stroke="#1769ff" strokeWidth="4"><title>{`${w.source} · SwanLab 窗口吞吐 ${fmt(w.throughput)} · ${clock(w.start)}–${clock(w.end)}`}</title></line>}
-        {[w.start,w.end].filter(visible).map((at,index) => <circle key={index} cx={x(at)} cy={y(w.throughput,false)} r="2.7" fill="white" stroke="#1769ff" strokeWidth="1.5"/>)}
+        {overlaps(w.start,w.end) && <line x1={x(Math.max(start,w.start))} x2={x(Math.min(end,w.end))} y1={y(w.throughput,false)} y2={y(w.throughput,false)} stroke="#1769ff" strokeWidth="2" vectorEffect="non-scaling-stroke"><title>{`${w.source} · SwanLab 窗口吞吐 ${fmt(w.throughput)} · ${clock(w.start)}–${clock(w.end)}`}</title></line>}
+        {w.start===w.end && visible(w.start) && <circle cx={x(w.start)} cy={y(w.throughput,false)} r="2.7" fill="white" stroke="#1769ff" strokeWidth="1.5"/>}
         {finite(w.candidate) && visible(w.evaluated_at) && <circle cx={x(w.evaluated_at)} cy={y(w.candidate,false)} r="4" stroke="#ad6900" fill="white"><title>{`评估时候选吞吐（预测） ${fmt(w.candidate)}`}</title></circle>}
       </g>)}</g></g>
       {Array.from({length:6},(_,i) => start+(end-start)*i/5).map(t => <text key={t} x={x(t)} y="265" textAnchor="middle">{end-start >= 86400 ? new Date(t*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}) : clock(t)}</text>)}

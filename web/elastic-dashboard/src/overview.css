@@ -240,8 +240,6 @@
   .gpu-axis [role=tooltip]{left:0;width:100%}
 }
 .gpu-trend{--gpu-baseline:#833e88}
-.comparison-key.gpu-key{justify-content:center}
-.gpu-key i:not(.current){height:0;background:none;border-top:2px dashed var(--gpu-baseline)}
 
 .gpu-plot{position:relative}
 .gpu-tooltip{position:absolute;z-index:5;pointer-events:none;box-sizing:border-box;padding:12px 14px;background:white;color:#182232;border:1px solid #dce2e9;border-radius:10px;box-shadow:0 5px 20px #162c471f;font-size:13px;font-variant-numeric:tabular-nums}
@@ -252,7 +250,6 @@
 .gpu-tooltip .gpu-current-label::before,.gpu-tooltip .gpu-baseline-label::before{content:'';display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:#176afa}
 .gpu-tooltip .gpu-baseline-label::before{background:var(--gpu-baseline)}
 .gpu-resource-row{display:contents}
-.gpu-positive{color:#267139}.gpu-negative{color:#b43c37}
 
 .queue-details{--queue-baseline:#ccd5e1;--queue-current:#507dd1}
 .queue-summary,.queue-metric-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -270,3 +267,11 @@
 .queue-metric-heading{grid-column:1/-1}
 .queue-bar-row{display:grid;grid-template-columns:subgrid;grid-column:1/-1;align-items:center;padding:3px 0;text-align:right;font-size:13px}
 .queue-bar-row i{display:block;height:10px;border-radius:8px;background:var(--queue-baseline)}
+
+.gpu-overlap{display:flex;align-items:center;gap:8px;padding:10px 14px;background:#fff8e9;border:1px solid #efddb4;color:#85591c;border-radius:8px;font-size:13px}
+.gpu-overlap svg{flex-shrink:0}
+.gpu-period{padding-top:10px}
+.gpu-period+.gpu-period{margin-top:12px;border-top:1px solid #e3e7eb;padding-top:16px}
+.gpu-period-heading{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;font-size:13px;font-variant-numeric:tabular-nums}
+.gpu-period-heading span{color:#596b84}
+.gpu-period-heading b{margin-left:auto}

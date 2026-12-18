@@ -10,7 +10,7 @@ import {dateTime, isEffectiveEvent, jobSchema, type ElasticEvent, type Job} from
 
 type QueueSnapshot = {jobs:number|null; waitMinutes:number|null; gpus:number|null};
 type ResourceSample = {total_gpus?:number; allocated_gpus?:number; running_jobs?:number; queued_jobs?:number};
-type Metrics = {resource_series?:(ResourceSample|null)[];gpu_source?:string;queue_source?:string;gpu_series?:(number|null)[];gpu_coverage?:number|null;queue?:QueueSnapshot;gpu_utilization?:number|null; queue_p50_seconds?:number|null; effective_events?:number|null; total_jobs:number; measured_jobs:number; mean_seconds:number|null; p50_seconds:number|null; p95_seconds:number|null};
+type Metrics = {gpu_markers?:TrendMarker[];resource_series?:(ResourceSample|null)[];gpu_source?:string;queue_source?:string;gpu_series?:(number|null)[];gpu_coverage?:number|null;queue?:QueueSnapshot;gpu_utilization?:number|null; queue_p50_seconds?:number|null; effective_events?:number|null; total_jobs:number; measured_jobs:number; mean_seconds:number|null; p50_seconds:number|null; p95_seconds:number|null};
 type Snapshot = {id:string; name:string; kind:string; resource_pool:string; strategy?:string; start:number; end:number; cutoff:number; metrics:Metrics};
 const names:Record<string,string> = {disabled:'非弹性基线', enabled:'弹性基线'};
 const local = (s:number)=>new Date((s+28800)*1000).toISOString().slice(0,16);
@@ -230,14 +230,77 @@ export function gpuAxisTicks(autoScale: boolean, ...visibleSeries: {value:number
   return Array.from({length: 6}, (_, i) => i * upper / 5);
 }
 
-function GpuTrend({baselineLabel,current,baseline,start,end,real,markers}:{markers:TrendMarker[];baselineLabel:string;real?:{resources?:Metrics['resource_series'];mockLabel:string;current:(number|null)[];baseline:(number|null)[]};current:number|null;baseline:number|null;start:number;end:number}){
-  const duration=end-start;
-  const gradient=useId();
+type GpuPeriod = {
+  label:string;
+  start:number;
+  end:number;
+  metrics?:Pick<Metrics,'gpu_utilization'|'gpu_series'|'resource_series'|'gpu_source'>;
+  markers?:TrendMarker[];
+};
+
+function period(a:number,b:number){
+  const offset=local(a).slice(0,4)===local(b).slice(0,4)?5:0;
+  return local(a).slice(offset).replace('T',' ')+' – '+local(b).slice(offset).replace('T',' ');
+}
+
+export function overlapNotice(current:Pick<GpuPeriod,'start'|'end'>, baseline:Pick<GpuPeriod,'start'|'end'>){
+  const overlap=Math.min(current.end,baseline.end)-Math.max(current.start,baseline.start);
+  if(!(overlap>0)) return null;
+  const percentage=100*overlap/(current.end-current.start);
+  return '当前周期有 '+(percentage<0.01?'不足 0.01':percentage.toFixed(2))+'% 的时间与基线周期重叠，收益对比仅供参考。';
+}
+
+function gpuSamples({metrics}:GpuPeriod,demo:boolean){
+  const mean=metrics?.gpu_utilization;
+  const series=demo ? Array.from({length:25},(_,i)=>mean==null?null:mean+4*Math.sin(i*Math.PI/6))
+    : metrics?.gpu_series??[];
+  // Each real sample represents the left edge of a bucket in [start, end).
+  return series.map((value,i)=>{
+    const fraction=i/(demo?24:series.length);
+    return {fraction,value,x:50+600*fraction};
+  });
+}
+
+export function GpuTrend({current,baseline,demo=false}:{current:GpuPeriod;baseline?:GpuPeriod;demo?:boolean}){
   const [showBaseline,setBaseline]=useState(true);
   const [showEvents,setEvents]=useState(true);
   const [autoScale,setAutoScale]=useState(true);
   const [showArea,setArea]=useState(true);
-  const panelRef=useRef<HTMLElement>(null);
+  const [unified,setUnified]=useState(true);
+  const periods=showBaseline&&baseline?[current,baseline]:[current];
+  const samples=periods.map(item=>gpuSamples(item,demo));
+  const sharedTicks=unified?gpuAxisTicks(autoScale,...samples):null;
+  return <section className="panel gpu-trend">
+    <h2 className="gpu-trend-title">GPU 平均使用率趋势<MetricTip title="GPU 平均使用率趋势" sections={gpuTip}/></h2>
+    <div className="gpu-controls">
+      {baseline&&<label><input type="checkbox" checked={showBaseline} onChange={e=>setBaseline(e.target.checked)}/>展示基线</label>}
+      <label><input type="checkbox" checked={showEvents} onChange={e=>setEvents(e.target.checked)}/>弹性事件</label>
+      <label><input type="checkbox" checked={showArea} onChange={e=>setArea(e.target.checked)}/>面积填充</label>
+      <div className="gpu-axis">
+        <label><input type="checkbox" checked={autoScale} onChange={e=>setAutoScale(e.target.checked)}/>纵轴自适应</label>
+        <FormulaTip label="查看纵轴自适应说明">
+          勾选后，纵轴从 0% 开始，上限根据可见曲线的最大值自动调整。默认统一两张图的纵轴范围。取消勾选后，纵轴固定为 0～100%。
+        </FormulaTip>
+      </div>
+      {periods.length>1&&<label><input type="checkbox" disabled={!autoScale} checked={unified||!autoScale}
+        onChange={e=>setUnified(e.target.checked)}/>统一纵轴</label>}
+    </div>
+    {periods.map((item,i)=><GpuPlot key={i} item={item} isBaseline={i===1} demo={demo}
+      points={samples[i]} yTicks={sharedTicks??gpuAxisTicks(autoScale,samples[i])}
+      showEvents={showEvents} showArea={showArea}/>)}
+  </section>;
+}
+
+function GpuPlot({item,isBaseline,demo,points,yTicks,showEvents,showArea}:{
+  item:GpuPeriod;isBaseline:boolean;demo:boolean;points:ReturnType<typeof gpuSamples>;
+  yTicks:number[];showEvents:boolean;showArea:boolean;
+}){
+  const {start,end,label,metrics,markers}=item;
+  const duration=end-start;
+  const color=isBaseline?'var(--gpu-baseline)':'#176afa';
+  const mockLabel=demo?'示意':metrics?.gpu_source==='mock'?'模拟数据':'';
+  const gradient=useId();
+  const panelRef=useRef<HTMLDivElement>(null);
   const [chartWidth,setChartWidth]=useState(675);
   useEffect(()=>{
     const panel=panelRef.current;
@@ -247,30 +310,10 @@ function GpuTrend({baselineLabel,current,baseline,start,end,real,markers}:{marke
     return ()=>observer.disconnect();
   },[]);
   const [hover,setHover]=useState<{index:number;x:number;y:number}|null>(null);
-  // API arrays contain evenly spaced buckets in [start, end), each at its left edge.
-  const keys = ['baseline','current'] as const;
-  function samples(key:typeof keys[number]){
-    const series=real ? real[key] : Array.from({length:25},(_,i)=>{
-      const mean=key==='current'?current:baseline;
-      return mean===null?null:mean+4*Math.sin(i*Math.PI/6);
-    });
-    return series.map((value,i)=>({fraction:i/(real?series.length:24),value}));
-  }
-  const series={baseline:samples('baseline'),current:samples('current')};
-  const values=(key:typeof keys[number])=>new Map(series[key].map(p=>[p.fraction,p.value]));
-  const currentValues=values('current'), baselineValues=values('baseline');
-  const points=Array.from(new Set([...currentValues.keys(),...(showBaseline?baselineValues.keys():[])])).sort((a,b)=>a-b)
-    .map(fraction=>({fraction,x:50+600*fraction,current:currentValues.get(fraction)??null,baseline:baselineValues.get(fraction)??null}));
-  const visibleKeys=keys.filter(key=>key==='current'||showBaseline);
-  const yTicks=gpuAxisTicks(autoScale,...visibleKeys.map(key=>series[key]));
   const yMax=yTicks[yTicks.length-1];
   const y=(value:number)=>132-112*value/yMax;
-  function curve(key:typeof keys[number]){
-    return series[key].map((p,i)=>p.value===null?'':(i===0||series[key][i-1].value===null?'M':'L')+
-      (50+600*p.fraction)+','+y(p.value)).join(' ');
-  }
-  const hasBaseline=series.baseline.some(p=>p.value!==null);
-  const hasCurrent=series.current.some(p=>p.value!==null);
+  const curve=points.map((p,i)=>p.value===null?'':(points[i-1]?.value==null?'M':'L')+
+    p.x+','+y(p.value)).join(' ');
   const area:string[]=[];
   let segment:string[]=[];
   let firstX=0,lastX=0;
@@ -278,24 +321,24 @@ function GpuTrend({baselineLabel,current,baseline,start,end,real,markers}:{marke
     if(segment.length) area.push(segment.join(' '),`L${lastX},132 L${firstX},132 Z`);
     segment=[];
   }
-  for(const sample of series.current){
+  for(const sample of points){
     if(sample.value===null){closeSegment();continue;}
-    lastX=50+600*sample.fraction;
+    lastX=sample.x;
     if(!segment.length) firstX=lastX;
     segment.push(`${segment.length?'L':'M'}${lastX},${y(sample.value)}`);
   }
   closeSegment();
   const labels=[-Infinity,-Infinity];
-  const annotations=(showEvents?markers:[]).filter(m=>m.at>=start&&m.at<end)
+  const annotations=(showEvents?markers??[]:[]).filter(m=>m.at>=start&&m.at<end)
     .sort((a,b)=>a.at-b.at).map(marker=>{
       const fraction=(marker.at-start)/duration;
       const x=50+fraction*600;
       const labelX=Math.max(52,Math.min(642,x));
       const lane=labels.findIndex(right=>right+58<=labelX);
       if(lane>=0) labels[lane]=labelX;
-      const index=Math.floor(fraction*(real?series.current.length:24));
-      const sample=series.current[index];
-      const next=series.current[index+1];
+      const index=Math.floor(fraction*(demo?24:points.length));
+      const sample=points[index];
+      const next=points[index+1];
       let value=sample?.value??null;
       if(value!==null && sample.fraction<fraction){
         value=next?.value!=null ? value+(next.value-value)*(fraction-sample.fraction)/(next.fraction-sample.fraction) : null;
@@ -312,9 +355,8 @@ function GpuTrend({baselineLabel,current,baseline,start,end,real,markers}:{marke
   const spacing=angled ? labelWidth*0.87+12 : labelWidth+16;
   const tickIntervals=Math.max(1,Math.min(divisions,Math.floor(plotWidth/spacing)));
   const labelY=angled ? 147+labelWidth*0.25 : 151;
-  const delta=active?.current!=null && active.baseline!=null ? active.current-active.baseline : null;
-  const sampleIndex=active?series.current.findIndex(p=>p.fraction===active.fraction):-1;
-  const resources=real ? real.resources?.[sampleIndex] : {total_gpus:64,allocated_gpus:48,running_jobs:6,queued_jobs:2};
+  const resources=demo ? {total_gpus:64,allocated_gpus:48,running_jobs:6,queued_jobs:2}
+    : hover?metrics?.resource_series?.[hover.index]:undefined;
   const resourceRows=[
     ['集群 GPU 总数',resources?.total_gpus,'卡'],
     ['已分配 GPU 数量',resources?.allocated_gpus,'卡'],
@@ -324,27 +366,22 @@ function GpuTrend({baselineLabel,current,baseline,start,end,real,markers}:{marke
   const tipWidth=Math.min(262,chartWidth);
   const tipLeft=hover&&hover.x+12+tipWidth<=chartWidth?hover.x+12:Math.max(0,(hover?.x??0)-tipWidth-12);
   const percent=(value:number|null)=>value===null?'—':value.toFixed(2)+'%';
-  return <section ref={panelRef} className="panel gpu-trend"><h2 className="gpu-trend-title">GPU 平均使用率趋势<MetricTip title="GPU 平均使用率趋势" sections={gpuTip}/> {real?.mockLabel&&<small className="badge blue">{real.mockLabel}</small>}</h2>
-    <div className="gpu-controls">
-      <label><input type="checkbox" checked={showBaseline} onChange={e=>setBaseline(e.target.checked)}/>对比基线</label>
-      <label><input type="checkbox" checked={showEvents} onChange={e=>setEvents(e.target.checked)}/>弹性事件</label>
-      <label><input type="checkbox" checked={showArea} onChange={e=>setArea(e.target.checked)}/>面积填充</label>
-      <div className="gpu-axis">
-        <label><input type="checkbox" checked={autoScale} onChange={e=>setAutoScale(e.target.checked)}/>纵轴自适应</label>
-        <FormulaTip label="查看纵轴自适应说明">
-          勾选后，纵轴从 0% 开始，上限根据可见曲线的最大值自动调整。开启对比基线时，两条曲线共用同一范围。取消勾选后，纵轴固定为 0～100%。
-        </FormulaTip>
-      </div>
-    </div>{!hasCurrent&&!(showBaseline&&hasBaseline)?<p className="trend-empty">当前周期暂无 GPU 平均使用率采样</p>:
-    <div className="gpu-plot"><svg viewBox={`0 -30 675 ${30+(angled ? Math.ceil(labelY+labelWidth*0.25+12) : 162)}`} role="img" aria-label={`GPU 平均使用率，纵轴 0～${yMax}%，按周期内经过时间对齐`}>
+  return <div ref={panelRef} className="gpu-period">
+    <div className="gpu-period-heading">
+      <strong style={{color}}>● {label}</strong>
+      <span>{period(start,end)}</span>
+      {mockLabel&&<small className="badge blue">{mockLabel}</small>}
+      <b>平均 {percent(metrics?.gpu_utilization??null)}</b>
+    </div>
+    {showEvents&&!markers&&<small className="muted">此基线快照未保存弹性事件明细</small>}
+    {!points.some(p=>p.value!==null)?<p className="trend-empty">{label}暂无 GPU 平均使用率采样</p>:
+    <div className="gpu-plot"><svg viewBox={`0 -30 675 ${30+(angled ? Math.ceil(labelY+labelWidth*0.25+12) : 162)}`} role="img" aria-label={`${label} GPU 平均使用率，纵轴 0～${yMax}%`}>
       {yTicks.map(n=><g key={n}><text x="42" y={y(n)+4} textAnchor="end">{n}%</text><path d={`M50 ${y(n)}h600`} stroke="#dce2e8" strokeDasharray="1 4" strokeLinecap="round" vectorEffect="non-scaling-stroke"/></g>)}
-      {showArea&&<><defs><linearGradient id={gradient} x2="0" y2="1"><stop stopColor="#4a80d8" stopOpacity=".22"/><stop offset="1" stopColor="#4a80d8" stopOpacity=".02"/></linearGradient></defs>
+      {showArea&&<><defs><linearGradient id={gradient} x2="0" y2="1"><stop stopColor={color} stopOpacity=".22"/><stop offset="1" stopColor={color} stopOpacity=".02"/></linearGradient></defs>
         <path d={area.join(' ')} fill={`url(#${gradient})`}/></>}
-      {visibleKeys.map(key=><g key={key}>
-        <path d={curve(key)} strokeDasharray={key==='baseline'?'8 4':undefined} stroke={key==='current'?'#176afa':'var(--gpu-baseline)'} fill="none" strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinejoin="round"/>
-        {series[key].map((p,i)=>p.value!==null && series[key][i-1]?.value==null && series[key][i+1]?.value==null &&
-          <circle key={i} cx={50+600*p.fraction} cy={y(p.value)} r="2.7" fill="white" strokeWidth="1.5" stroke={key==='current'?'#176afa':'var(--gpu-baseline)'}/>)}
-      </g>)}
+      <path d={curve} stroke={color} fill="none" strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinejoin="round"/>
+      {points.map((p,i)=>p.value!==null && points[i-1]?.value==null && points[i+1]?.value==null &&
+        <circle key={i} cx={p.x} cy={y(p.value)} r="2.7" fill="white" strokeWidth="1.5" stroke={color}/>)}
       {Array.from({length:tickIntervals+1}, (_,i)=>{
         const fraction=i/tickIntervals;
         const at=start+duration*fraction;
@@ -383,27 +420,22 @@ function GpuTrend({baselineLabel,current,baseline,start,end,real,markers}:{marke
       })}
       {active&&hover&&<g pointerEvents="none">
         <line x1={active.x} x2={active.x} y1="20" y2="132" stroke="#263442" strokeWidth="1.5" vectorEffect="non-scaling-stroke"/>
-        {visibleKeys.map(key=>active[key]!==null&&<circle key={key} cx={active.x} cy={y(active[key])} r="3.5" fill={key==='current'?'#176afa':'var(--gpu-baseline)'} stroke="white"/>)}
+        {active.value!==null&&<circle cx={active.x} cy={y(active.value)} r="3.5" fill={color} stroke="white"/>}
       </g>}
     </svg>
     {active&&hover&&<div className="gpu-tooltip" role="tooltip" style={{width:tipWidth,left:tipLeft,top:Math.max(0,hover.y-60)}}>
       <div className="gpu-tooltip-heading"><strong>{dateTime(start+duration*active.fraction)}</strong>
-        {(!real||real.mockLabel)&&<small>{real?.mockLabel||'示意'}</small>}</div>
+        {mockLabel&&<small>{mockLabel}</small>}</div>
       <dl>
-        <dt className="gpu-current-label">当前 GPU 使用率</dt><dd><strong>{percent(active.current)}</strong></dd>
-        {showBaseline&&<>
-          <dt className="gpu-baseline-label">基线 GPU 使用率</dt><dd><strong>{percent(active.baseline)}</strong></dd>
-          <dt>使用率差值</dt><dd className={delta==null?'':delta>0?'gpu-positive':delta<0?'gpu-negative':''}>
-            {delta==null?'—':(delta>0?'+':'')+delta.toFixed(2)+' pp'}</dd>
-        </>}
+        <dt className={isBaseline?'gpu-baseline-label':'gpu-current-label'}>{label} GPU 使用率</dt>
+        <dd><strong>{percent(active.value)}</strong></dd>
       </dl>
       <dl>{resourceRows.map(([label,count,unit])=><div className="gpu-resource-row" key={label}>
         <dt>{label}</dt><dd>{count==null?'暂无数据':count+' '+unit}</dd>
       </div>)}</dl>
     </div>}
     </div>}
-    <div className="comparison-key gpu-key">{hasCurrent&&<><i className="current"/>当前周期</>}{showBaseline&&hasBaseline&&<><i/>{baselineLabel}</>}</div>
-  </section>;
+  </div>;
 }
 
 function comparisonTone(delta:number|null, lower?:boolean){
@@ -528,11 +560,10 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
   const partial=rows.some(j=>!activity[j.uid]?.complete);
   const showDemo=demo&&rows.length>0;
   const gpu=showDemo?72:remote?.metrics.gpu_utilization??null, queue=showDemo?480:remote?.metrics.queue_p50_seconds??null;
-  const mockGpuPeriods = [remote?.metrics.gpu_source==='mock' && '当前周期', base?.gpu_source==='mock' && '基线'].filter(Boolean).join('、');
+  const overlap=baseline&&overlapNotice({start,end},baseline);
   const currentQueue=demo&&cluster&&valid?demoQueueAt(end):remote?.metrics.queue;
   const delta=change(base?.mean_seconds??null,mean);
   function choose(id:string){setSelected(id);localStorage.setItem(selectionKey,id);}
-  const period=(a:number,b:number)=>local(a).slice(5).replace('T',' ')+' – '+local(b).slice(5).replace('T',' ');
   const visible=rows.filter(j=>filter==='all'||(filter==='adjusted'?(activity[j.uid]?.adjusted||activity[j.uid]?.failed_attempts):activity[j.uid]?.effective));
   return <div className="overview">
     <section className="cluster-filters"><label>集群<select value={cluster} disabled={!clusters.length} onChange={e=>{setCluster(e.target.value);}}>{!clusters.length&&<option value="">未配置集群</option>}{clusters.map(c=><option key={c}>{c}</option>)}</select></label>
@@ -549,6 +580,7 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
     {error&&<button type="button" onClick={()=>setRefreshList(n=>n+1)}>重试</button>}
     {baseline&&<span>基线周期 {period(baseline.start,baseline.end)}</span>}{valid&&<span>当前周期 {period(start,end)}</span>}
     <button className="primary" aria-haspopup="dialog" disabled={!cluster} onClick={()=>setOpen(true)}>创建基线</button></section>
+    {overlap&&<div className="gpu-overlap" role="status"><Info size={16}/>{overlap}</div>}
     <div className="overview-cards">
       <OverviewMetric title="平均 JCT" icon={Clock3} tip={{
         指标含义:'所选周期内完成且有有效时间记录的任务，从提交到完成的平均时长。',
@@ -577,7 +609,14 @@ export default function Baselines({mode,options,jobs,loadingJobs,jobsFailed,onRe
         <button className="row-link" onClick={()=>{setDetail(true);setFilter('effective');document.getElementById('overview-tasks')?.scrollIntoView({block:'nearest'});}}>查看有效任务 →</button>
       </OverviewMetric>
     </div>
-    <div className="overview-trends"><GpuTrend markers={markers} baselineLabel={baseline?names[baseline.kind]:'对比基线'} real={demo?undefined:{resources:remote?.metrics.resource_series,mockLabel:mockGpuPeriods && mockGpuPeriods+'模拟数据',current:remote?.metrics.gpu_series??[],baseline:base?.gpu_series??[]}} current={gpu} baseline={base?.gpu_utilization??null} start={start} end={end}/><section className="panel queue-details">
+    <div className="overview-trends">
+      {valid?<GpuTrend demo={demo}
+        current={{label:'当前周期',start,end,metrics:demo?{gpu_utilization:gpu}:remote?.metrics,markers}}
+        baseline={baseline&&{
+          label:names[baseline.kind],start:baseline.start,end:baseline.end,metrics:baseline.metrics,
+          markers:demo?markers:baseline.metrics.gpu_markers??(baseline.kind==='disabled'?[]:undefined)
+        }}/> : <section className="panel">请选择有效的时间范围</section>}
+      <section className="panel queue-details">
       <h2>集群排队详情</h2>
       <div className="queue-summary">
         <p className="muted queue-subtitle">{demo?'周期结束时仍在排队的任务':'按北京时间自然日统计'}</p>
