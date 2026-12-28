@@ -1,0 +1,21 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: elastic-board-api
+spec:
+  ingressClassName: internal
+  tls:
+    - hosts:
+        - board-api.example.com
+      secretName: elastic-board-api-tls
+  rules:
+    - host: board-api.example.com
+      http:
+        paths:
+          - path: /api/v1/elastic
+            pathType: Prefix
+            backend:
+              service:
+                name: elastic-board-api
+                port:
+                  name: http

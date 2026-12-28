@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: elastic-board-api
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: elastic-board-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

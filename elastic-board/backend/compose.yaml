@@ -1,0 +1,17 @@
+name: elastic-board-api
+services:
+  backend:
+    build: .
+    env_file: .env
+    environment:
+      DLROVER_FILTER_OPTIONS_FILE: /app/filter-options.yaml
+      DLROVER_CLUSTER: ""
+    volumes:
+      - ./filter-options.yaml:/app/filter-options.yaml:ro
+    ports:
+      - "${API_BIND:-127.0.0.1:8080}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=6)"]
+      interval: 15s
+      timeout: 8s
+      retries: 3

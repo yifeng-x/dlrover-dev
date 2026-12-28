@@ -1,0 +1,90 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: elastic-board-api
+spec:
+  replicas: 1
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: elastic-board-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: elastic-board-api
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      volumes:
+        - name: filters
+          configMap:
+            name: elastic-board-api
+            items:
+              - key: filter-options.yaml
+                path: filter-options.yaml
+      containers:
+        - name: api
+          image: registry.example.com/elastic-board-api:0.1.0
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: elastic-board-api-credentials
+          volumeMounts:
+            - name: filters
+              mountPath: /etc/dlrover/dashboard
+              readOnly: true
+          env:
+            - name: DLROVER_MYSQL_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: elastic-board-api
+                  key: DLROVER_MYSQL_HOST
+            - name: DLROVER_MYSQL_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: elastic-board-api
+                  key: DLROVER_MYSQL_PORT
+            - name: DLROVER_MYSQL_DATABASE
+              valueFrom:
+                configMapKeyRef:
+                  name: elastic-board-api
+                  key: DLROVER_MYSQL_DATABASE
+            - name: DLROVER_LOW_CODE_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: elastic-board-api
+                  key: DLROVER_LOW_CODE_BASE_URL
+            - name: DLROVER_PROMETHEUS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: elastic-board-api
+                  key: DLROVER_PROMETHEUS_URL
+            - name: DLROVER_CLUSTER
+              valueFrom:
+                configMapKeyRef:
+                  name: elastic-board-api
+                  key: DLROVER_CLUSTER
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            timeoutSeconds: 8
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            timeoutSeconds: 3
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi

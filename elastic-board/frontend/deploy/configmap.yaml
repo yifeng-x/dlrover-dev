@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: elastic-board-web
+data:
+  # Same namespace default. For separate clusters, use the internal API gateway origin.
+  DASHBOARD_BACKEND: http://elastic-board-api:8080

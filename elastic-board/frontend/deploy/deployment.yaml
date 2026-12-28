@@ -1,0 +1,51 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: elastic-board-web
+spec:
+  replicas: 1
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: elastic-board-web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: elastic-board-web
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: web
+          image: registry.example.com/elastic-board-web:0.1.0
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: DASHBOARD_BACKEND
+              valueFrom:
+                configMapKeyRef:
+                  name: elastic-board-web
+                  key: DASHBOARD_BACKEND
+          readinessProbe:
+            httpGet:
+              path: /index.html
+              port: http
+            timeoutSeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /index.html
+              port: http
+            timeoutSeconds: 3
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi

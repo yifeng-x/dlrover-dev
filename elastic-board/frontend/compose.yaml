@@ -1,0 +1,13 @@
+name: elastic-board-web
+services:
+  frontend:
+    build: .
+    environment:
+      DASHBOARD_BACKEND: "${DASHBOARD_BACKEND:?Set DASHBOARD_BACKEND to the API origin}"
+    ports:
+      - "${WEB_BIND:-127.0.0.1:8081}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/index.html"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
