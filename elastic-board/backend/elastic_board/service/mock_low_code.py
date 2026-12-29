@@ -1,8 +1,8 @@
 """Low-code HTTP fixture for exercising the dashboard with real Master reports."""
-import os
 from collections import defaultdict
 from datetime import datetime, timedelta
 
+from elastic_board.common.config import Settings
 from elastic_board.common.errors import StoreUnavailable
 from elastic_board.common.filter_options import filter_options
 from elastic_board.common.values import finite
@@ -61,7 +61,7 @@ def finished_task_response(service, query, baseline_start):
 
 def _cluster_tasks(service, cluster, start, end, anchor):
     rows = []
-    fixture_pool = os.getenv("DLROVER_LOW_CODE_MOCK_POOL", "default")
+    fixture_pool = Settings.from_env().low_code_mock_pool
     now = service.clock()
 
     def wall_time(seconds):

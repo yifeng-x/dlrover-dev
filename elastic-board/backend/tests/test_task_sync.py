@@ -6,8 +6,8 @@ from urllib.request import Request, urlopen
 import pytest
 
 from elastic_board.common.errors import StoreUnavailable
-from elastic_board.services.dashboard import DashboardService
-from elastic_board.services.task_sync import TaskSync, synchronize
+from elastic_board.service.dashboard import DashboardService
+from elastic_board.service.task_sync import TaskSync, synchronize
 
 
 def test_http_sync_coalesces_requests_and_retains_last_success(serve):
@@ -69,10 +69,10 @@ def test_scoped_sync_historical_window_and_kubernetes_failures(store, monkeypatc
     def fetch(cluster, pool, start, end):
         windows.append((cluster, pool, start, end))
         return []
-    monkeypatch.setattr("elastic_board.services.task_sync.finished_tasks", fetch)
+    monkeypatch.setattr("elastic_board.service.task_sync.finished_tasks", fetch)
     monkeypatch.setenv("DLROVER_CLUSTER", "c")
     response = {"items": [], "metadata": {"continue": "more"}}
-    monkeypatch.setattr("elastic_board.services.task_sync.cluster_elasticjobs", lambda ns: response)
+    monkeypatch.setattr("elastic_board.service.task_sync.cluster_elasticjobs", lambda ns: response)
     with pytest.raises(StoreUnavailable):
         synchronize(store, ("c", "A", 1), 800000, 900000)
     assert windows == [("c", "A", 799700, 900000), ("c", "A", 86400, 172800)]
@@ -86,7 +86,7 @@ def test_scoped_sync_historical_window_and_kubernetes_failures(store, monkeypatc
 def test_unscoped_sync_uses_only_configured_clusters(monkeypatch, tmp_path):
     from unittest.mock import Mock
 
-    from elastic_board.services import task_sync
+    from elastic_board.service import task_sync
 
     path = tmp_path / "filter-options.yaml"
     monkeypatch.setenv("DLROVER_FILTER_OPTIONS_FILE", str(path))
@@ -107,7 +107,7 @@ def test_unscoped_sync_uses_only_configured_clusters(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("platform_offline", [False, True])
 def test_kubernetes_completion_independent_of_platform(store, monkeypatch, platform_offline):
-    from elastic_board.services import task_sync
+    from elastic_board.service import task_sync
 
     for uid in ("u", "missing"):
         store.register(dict(job_uid=uid, namespace="train", cluster="c", job_type="ElasticJob",

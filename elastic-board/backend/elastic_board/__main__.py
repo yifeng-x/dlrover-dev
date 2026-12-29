@@ -19,14 +19,15 @@ import logging
 import uvicorn
 
 from elastic_board.api.server import app
+from elastic_board.common.config import DEFAULT_HOST, DEFAULT_PORT
 from elastic_board.common.diagnostics import failure_detail
 from elastic_board.common.log import logger
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="DLRover Elastic Dashboard Server")
-    parser.add_argument("--host", default="0.0.0.0", help="HTTP bind address")
-    parser.add_argument("--port", type=int, default=8080, help="HTTP listen port")
+    parser.add_argument("--host", default=DEFAULT_HOST, help="HTTP bind address")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="HTTP listen port")
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")

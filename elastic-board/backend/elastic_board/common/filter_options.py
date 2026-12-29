@@ -1,10 +1,9 @@
 """Read cluster and resource pool choices from the projected ConfigMap."""
-import os
 import threading
-from pathlib import Path
 
 import yaml
 
+from elastic_board.common.config import Settings
 from elastic_board.common.log import logger
 
 _log_lock = threading.Lock()
@@ -13,9 +12,7 @@ _last_config = None
 
 def filter_options():
     global _last_config
-    path = Path(os.getenv(
-        "DLROVER_FILTER_OPTIONS_FILE", "/etc/dlrover/dashboard/filter-options.yaml"
-    ))
+    path = Settings.from_env().filter_options_file
     # Serialize reads so concurrent requests report config changes in order.
     with _log_lock:
         try:

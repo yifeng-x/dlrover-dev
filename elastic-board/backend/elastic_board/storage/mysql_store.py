@@ -25,8 +25,8 @@ from elastic_board.common.diagnostics import database_reason
 from elastic_board.common.errors import StoreUnavailable, ValidationError
 from elastic_board.common.log import logger
 from elastic_board.common.values import seconds, text
+from elastic_board.models import Base, ClusterBaseline, ElasticEvent, ElasticJob
 from elastic_board.storage.db import Database
-from elastic_board.storage.models import Base, ClusterBaseline, ElasticEvent, ElasticJob
 from elastic_board.storage.records import (
     advances_lifecycle,
     event_values,

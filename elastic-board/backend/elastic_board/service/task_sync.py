@@ -13,7 +13,7 @@ from elastic_board.integrations.kubernetes_jobs import (
     reconcile,
 )
 from elastic_board.integrations.low_code import finished_tasks
-from elastic_board.services.task_matching import sync_platform_tasks
+from elastic_board.service.task_matching import sync_platform_tasks
 
 
 def sync_scope(params):

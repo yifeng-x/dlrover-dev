@@ -10,7 +10,7 @@ from elastic_board.domain.events import aggregate_plan, execution_started, group
 from elastic_board.domain.jct import durations, statistics
 from elastic_board.integrations.gpu import gpu_metrics
 from elastic_board.integrations.low_code import finished_tasks, queue_metrics
-from elastic_board.services.task_matching import sync_platform_tasks
+from elastic_board.service.task_matching import sync_platform_tasks
 
 
 def _in_scope(job, matches, task_pools, pool, start, end):

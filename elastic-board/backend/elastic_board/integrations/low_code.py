@@ -1,11 +1,11 @@
 """Read finished tasks and queue metrics from the low-code platform (Shanghai wall time)."""
 import json
-import os
 from datetime import datetime, timedelta
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
+from elastic_board.common.config import Settings
 from elastic_board.common.diagnostics import failure_detail
 from elastic_board.common.errors import StoreUnavailable, ValidationError
 from elastic_board.common.log import logger
@@ -33,15 +33,16 @@ QUEUE_PATH = "/api/metrics-manage/v1/queue-info-metrics"
 
 
 def _platform_url(path):
-    if os.getenv("DLROVER_LOW_CODE_MOCK", "").strip().lower() == "true":
-        base = os.getenv("DLROVER_LOW_CODE_MOCK_URL", "").strip() or "http://127.0.0.1:8080"
+    settings = Settings.from_env()
+    if settings.low_code_mock:
+        base = settings.low_code_mock_url or "http://127.0.0.1:8080"
     else:
-        base = os.getenv("DLROVER_LOW_CODE_BASE_URL", "").strip()
+        base = settings.low_code_base_url
         if not base:
             # Support deployments created before the shared base URL.
-            tasks = os.getenv("DLROVER_LOW_CODE_FINISHED_TASK_URL", "").strip()
+            tasks = settings.low_code_finished_task_url
             if path == QUEUE_PATH:
-                queue = os.getenv("DLROVER_LOW_CODE_QUEUE_INFO_URL", "").strip()
+                queue = settings.low_code_queue_info_url
                 if queue:
                     return queue
             elif tasks:

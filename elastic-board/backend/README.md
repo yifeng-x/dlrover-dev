@@ -4,20 +4,28 @@
 
 ## 后端分包
 
-后端使用 FastAPI 和 Uvicorn。`elastic_board/__main__.py` 处理启动参数，`api/server.py` 中的 `create_app()` 负责应用生命周期、错误响应和中间件，`api/routes.py` 使用 APIRouter 注册 HTTP 接口。
+后端使用 FastAPI 和 Uvicorn。`elastic_board/__main__.py` 处理启动参数，`api/server.py` 中的 `create_app()` 负责应用生命周期、错误响应和中间件。`api/routers/__init__.py` 统一组装 APIRouter，`api/dependencies.py` 为路由提供当前应用的看板服务和任务同步器。
 
 | 子包 | 职责 |
 | --- | --- |
-| api | HTTP 路由、请求校验、响应和模拟平台接口 |
-| services | 单任务看板、集群总览、历史基线、任务同步与匹配 |
+| api/routers | health 探针、jobs 任务与 JCT、cluster 总览与基线、ingest 上报、sync 同步、mock 模拟接口 |
+| schemas | 按业务组织 Pydantic v2 请求、查询和响应模型 |
+| common/config.py | 环境变量映射、配置校验、监听默认值与请求体限制 |
+| bootstrap.py | 创建看板服务、MySQL 存储实例和任务同步器，按顺序释放资源 |
+| service | 上报写入、模拟平台数据、单任务看板、集群总览、历史基线、任务同步与匹配 |
 | domain | 事件分组、收益评估、JCT 和作业分类规则 |
 | integrations | 低开平台、Prometheus、GPU 指标接口和 Kubernetes |
-| storage | MySQL、记录校验与序列化、数据模型及 sql/ 脚本 |
-| common | 数值校验、异常、日志、诊断及筛选配置 |
+| models | SQLAlchemy 声明基类及任务、事件、集群基线的 ORM 映射 |
+| storage | MySQL 连接、读写、记录校验与序列化及 sql/ 脚本 |
+| common | 共享异常、日志、筛选配置、数值及文本校验、时间转换和错误诊断 |
 
-新增平台接入放在 integrations，业务流程由 services 编排。domain 不访问数据库或网络。存储仅支持 MySQL 8，启动时通过 MySQLEventStore.from_env() 读取连接配置，缺少必需参数会直接报错。
+路由通过 service 访问数据，API 层不直接调用存储实例。基线保存由 service 重新计算快照并校验预览 ID，路由负责将冲突映射为 HTTP 409。新增平台接入放在 integrations，业务流程由 service 编排。domain 不访问数据库或网络。存储仅支持 MySQL 8，启动时通过 MySQLEventStore.from_env() 读取连接配置，缺少必需参数会直接报错。
 
-旧版 Python 内部导入路径已调整。例如 `elastic_board.aggregate.DashboardService` 迁至 `elastic_board.services.dashboard.DashboardService`。HTTP 路径和数据库表结构保持不变。
+`common/config.py` 中的 `Settings.from_env()` 读取 `DLROVER_*` 平台配置，`MySQLSettings.from_env()` 单独校验 `DLROVER_MYSQL_*`，默认端口为 3306。密码和 Prometheus 令牌使用 SecretStr。两者均可传入独立字典测试。筛选项文件仍按请求读取，支持 ConfigMap 更新。
+
+上报模型保留 Master 扩展字段，写入时使用 `model_dump(exclude_unset=True)` 区分未上报和显式 null。业务规则仍由 service 和 storage 校验。可在本地通过 `python -c "from elastic_board.api.server import app; print(app.openapi()['paths'].keys())"` 查看路由。
+
+业务服务包使用单数名称，导入示例为 `elastic_board.service.dashboard.DashboardService`。HTTP 路径和数据库表结构保持不变。
 
 ## FastAPI 启动与运行
 

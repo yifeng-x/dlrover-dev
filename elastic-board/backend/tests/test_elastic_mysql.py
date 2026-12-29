@@ -22,12 +22,12 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError, TimeoutError
 
 from elastic_board.common.errors import StoreUnavailable
-from elastic_board.storage.db import Database
-from elastic_board.storage.models import (
+from elastic_board.models import (
     ClusterBaseline,
     ElasticEvent,
     ElasticJob,
 )
+from elastic_board.storage.db import Database
 from elastic_board.storage.mysql_store import MySQLEventStore
 
 

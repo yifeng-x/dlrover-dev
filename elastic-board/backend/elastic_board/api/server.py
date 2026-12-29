@@ -13,37 +13,20 @@
 
 """FastAPI application and lifecycle for the internal dashboard."""
 
-import os
 import time
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from elastic_board.api.routes import router
+from elastic_board.api.routers import router
+from elastic_board.bootstrap import runtime
 from elastic_board.common.diagnostics import failure_detail
 from elastic_board.common.errors import StoreUnavailable
 from elastic_board.common.log import logger
 from elastic_board.integrations.gpu import GPUUnavailable
 from elastic_board.integrations.low_code import LowCodeUnavailable
-from elastic_board.integrations.prometheus import PrometheusBenefits
-from elastic_board.services.dashboard import DashboardService
-from elastic_board.services.task_sync import TaskSync
-from elastic_board.storage.mysql_store import MySQLEventStore
-
-
-def _service(cleanup):
-    store = MySQLEventStore.from_env()
-    cleanup.callback(store.close)
-    url = os.getenv("DLROVER_PROMETHEUS_URL")
-    metrics = PrometheusBenefits(url, os.getenv("DLROVER_PROMETHEUS_TOKEN")) if url else None
-    logger.info(
-        "Dashboard configured, storage=mysql, local_cluster=%r, prometheus_enabled=%s.",
-        os.getenv("DLROVER_CLUSTER", "").strip(),
-        metrics is not None,
-    )
-    return DashboardService(store, metrics)
 
 
 async def _http(request: Request, call_next):
@@ -85,6 +68,19 @@ async def _unavailable(request, exc):
 
 async def _invalid(request, exc):
     if request.method == "POST":
+        if isinstance(exc, RequestValidationError):
+            errors = exc.errors()
+            operation = getattr(request.scope.get("route"), "name", "")
+            if operation == "synchronize" and any(
+                err["loc"] in (("body", "force"), ("body",)) for err in errors
+            ):
+                return JSONResponse({"code": "INVALID_FILTER"}, status_code=422)
+            if operation in ("preview_baseline", "save_baseline") and not any(
+                err["type"] == "json_invalid" for err in errors
+            ):
+                return JSONResponse(
+                    {"code": "INVALID_BASELINE", "message": "无效的基线设置"}, status_code=422
+                )
         return JSONResponse({"code": "INVALID_RECORD"}, status_code=422)
     if isinstance(exc, RequestValidationError):
         return JSONResponse({"code": "INVALID_FILTER"}, status_code=422)
@@ -97,6 +93,8 @@ async def _http_error(request, exc):
 
 
 async def _not_found(request, exc):
+    if isinstance(exc, HTTPException):
+        return await _http_error(request, exc)
     return JSONResponse({"code": "NOT_FOUND"}, status_code=404)
 
 
@@ -105,11 +103,9 @@ def create_app(service=None, *, task_sync=None):
 
     @asynccontextmanager
     async def lifespan(app):
-        with ExitStack() as cleanup:
-            active = service if service is not None else _service(cleanup)
+        with runtime(service, task_sync) as (active, sync):
             app.state.service = active
-            app.state.task_sync = task_sync if task_sync is not None else TaskSync(active.store)
-            cleanup.callback(app.state.task_sync.close)
+            app.state.task_sync = sync
             yield
 
     app = FastAPI(

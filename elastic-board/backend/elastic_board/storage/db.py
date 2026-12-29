@@ -13,12 +13,12 @@
 
 """Lazy SQLAlchemy engine and per-request sessions for the aggregation Pod."""
 
-import os
-
+from pydantic import ValidationError as SettingsError
 from sqlalchemy import URL, create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
+from elastic_board.common.config import MySQLSettings
 from elastic_board.common.errors import ValidationError
 
 
@@ -52,31 +52,21 @@ class Database:
 
     @classmethod
     def from_env(cls, environ=None):
-        env = os.environ if environ is None else environ
-
-        def required(name):
-            value = env.get("DLROVER_MYSQL_" + name)
-            if not value:
-                raise ValidationError("Missing DLROVER_MYSQL_" + name)
-            return value
-
-        host, user, password, database = (
-            required(key) for key in ("HOST", "USER", "PASSWORD", "DATABASE")
-        )
         try:
-            port = int(env.get("DLROVER_MYSQL_PORT", "3306"))
-        except ValueError:
-            raise ValidationError("Invalid MySQL port") from None
-        if not 1 <= port <= 65535:
-            raise ValidationError("Invalid MySQL port")
+            settings = MySQLSettings.from_env(environ)
+        except SettingsError as exc:
+            field = exc.errors(include_input=False)[0]["loc"][0]
+            if field == "port":
+                raise ValidationError("Invalid MySQL port") from None
+            raise ValidationError("Missing DLROVER_MYSQL_" + field.upper()) from None
         # URL.create handles reserved characters in credentials without quoting.
         url = URL.create(
             "mysql+pymysql",
-            username=user,
-            password=password,
-            host=host,
-            port=port,
-            database=database,
+            username=settings.user,
+            password=settings.password.get_secret_value(),
+            host=settings.host,
+            port=settings.port,
+            database=settings.database,
             query={"charset": "utf8mb4"},
         )
         connect_args = {
@@ -85,7 +75,7 @@ class Database:
             "write_timeout": 5,
             "init_command": "SET SESSION innodb_lock_wait_timeout=3",
         }
-        ca = env.get("DLROVER_MYSQL_SSL_CA")
+        ca = settings.ssl_ca
         if ca:
             connect_args.update(
                 ssl_ca=ca,

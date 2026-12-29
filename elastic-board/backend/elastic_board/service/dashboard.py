@@ -99,6 +99,9 @@ class DashboardService:
     def __init__(self, store, prometheus=None, clock=time.time):
         self.store, self.prometheus, self.clock = store, prometheus, clock
 
+    def check_readiness(self):
+        self.store.health()
+
     def jobs(self, **filters):
         now = self.clock()
         items = [

@@ -2,8 +2,26 @@
 import hashlib
 import json
 
+from elastic_board.common.log import logger
 from elastic_board.common.values import finite, text
-from elastic_board.services.overview import period_metrics
+from elastic_board.service.overview import period_metrics
+
+
+def _baseline_period(form, now):
+    start, end = form.get("start"), form.get("end")
+    if not (finite(start) and finite(end) and 0 <= start < end <= now):
+        raise ValueError("请选择已结束的有效基线周期")
+
+    start, end = int(start), int(end)
+    cutoff = form.get("preview_cutoff", now)
+    if not finite(cutoff) or not end <= cutoff <= now:
+        raise ValueError("统计截止时间无效，请重新预览")
+
+    cutoff = int(cutoff)
+    if start == end:
+        raise ValueError("基线周期必须跨越至少一个整秒刻度")
+
+    return start, end, cutoff
 
 
 def preview(service, form):
@@ -19,29 +37,16 @@ def preview(service, form):
     kind = form.get("kind")
     if kind not in ("disabled", "enabled"):
         raise ValueError("请选择基线类型")
-    
+
     strategy = text(form.get("strategy"), "策略版本") if kind == "enabled" else None
     if form.get("confirmed") is not True:
         raise ValueError("请确认周期内资源池的弹性场景")
-    
-    now = service.clock()
-    start, end = form.get("start"), form.get("end")
-    if not (finite(start) and finite(end) and 0 <= start < end <= now):
-        raise ValueError("请选择已结束的有效基线周期")
-    
-    start, end = int(start), int(end)
-    cutoff = form.get("preview_cutoff", now)
-    if not finite(cutoff) or not end <= cutoff <= now:
-        raise ValueError("统计截止时间无效，请重新预览")
-    
-    cutoff = int(cutoff)
-    if start == end:
-        raise ValueError("基线周期必须跨越至少一个整秒刻度")
 
+    start, end, cutoff = _baseline_period(form, service.clock())
     period = period_metrics(service, cluster, pool, start, end, cutoff)
     if not period["jobs"]:
         raise ValueError("该周期没有完成任务")
-    
+
     # A pool running an elastic strategy may also finish ordinary jobs.
     switches = {t["uid"]: (t["name"], t["elasticity_enabled"]) for t in period["jobs"]}
     for uid, activity in period["activity"].items():
@@ -72,3 +77,20 @@ def preview(service, form):
     snapshot["cutoff"] = cutoff
     digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
     return dict(snapshot, id=digest)
+
+
+class BaselineConflict(Exception):
+    """The reviewed snapshot no longer matches the recomputed baseline."""
+
+
+def list_baselines(service, cluster, kind=None, resource_pool=None):
+    return {"items": service.store.baselines(cluster, kind, resource_pool)}
+
+
+def save(service, form):
+    snapshot = preview(service, form)
+    if form.get("preview_id") != snapshot["id"]:
+        raise BaselineConflict("数据已变化，请重新计算后保存")
+    saved = service.store.save_baseline(snapshot)
+    logger.info("Dashboard baseline saved, id=%s, cluster=%r.", snapshot["id"], snapshot["cluster"])
+    return saved

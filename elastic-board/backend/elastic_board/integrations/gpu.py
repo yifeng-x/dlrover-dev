@@ -3,10 +3,10 @@
 import hashlib
 import json
 import math
-import os
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from elastic_board.common.config import Settings
 from elastic_board.common.diagnostics import failure_detail
 from elastic_board.common.errors import StoreUnavailable, ValidationError
 from elastic_board.common.log import logger
@@ -45,7 +45,7 @@ def gpu_metrics(cluster, pool, start, end, prometheus=None):
             )
             raise GPUUnavailable("Prometheus utilization query failed") from exc
 
-    url = os.getenv("DLROVER_GPU_UTILIZATION_URL", "").strip()
+    url = Settings.from_env().gpu_utilization_url
     if not url:
         return mock_gpu_metrics(cluster, pool, start, end)
 

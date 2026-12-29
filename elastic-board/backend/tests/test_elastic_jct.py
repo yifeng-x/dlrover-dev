@@ -14,7 +14,7 @@
 import pytest
 
 from elastic_board.domain.jct import durations, statistics
-from elastic_board.services.dashboard import DashboardService
+from elastic_board.service.dashboard import DashboardService
 
 
 @pytest.mark.parametrize(

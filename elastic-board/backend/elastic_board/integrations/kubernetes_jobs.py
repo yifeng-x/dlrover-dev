@@ -1,6 +1,5 @@
 """Read Kubernetes state for running ElasticJobs selected by Dashboard task sync."""
 import json
-import os
 import ssl
 import time
 from datetime import datetime
@@ -8,6 +7,7 @@ from pathlib import Path
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from elastic_board.common.config import Settings
 from elastic_board.common.log import logger
 from elastic_board.domain.job_classification import classify_job
 
@@ -84,7 +84,7 @@ def kubernetes_get(path, timeout):
 
 
 def local_cluster_name():
-    return os.getenv("DLROVER_CLUSTER", "").strip()
+    return Settings.from_env().cluster
 
 
 def cluster_elasticjobs(namespace):

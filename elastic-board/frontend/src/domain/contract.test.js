@@ -6,7 +6,7 @@ it.runIf(process.env.BOARD_CONTRACT_TEST === '1')('Python 聚合结果符合前�
   const script = `
 import json
 from unittest.mock import Mock
-from elastic_board.services.dashboard import DashboardService
+from elastic_board.service.dashboard import DashboardService
 
 job = dict(uid="contract-job", name="contract-job", cluster="default",
            namespace="default", status="unknown", submitted_at=None, completed_at=None)

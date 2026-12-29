@@ -5,8 +5,8 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy import text
 
-from elastic_board.services.baselines import preview
-from elastic_board.services.dashboard import DashboardService
+from elastic_board.service.baselines import preview
+from elastic_board.service.dashboard import DashboardService
 
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def platform(monkeypatch):
         return [t for t in rows if t["cluster"] == cluster and (not pool or pool == t["resource_pool"])
                 and start <= t["completed_at"] < end]
 
-    monkeypatch.setattr("elastic_board.services.overview.finished_tasks", fetch)
+    monkeypatch.setattr("elastic_board.service.overview.finished_tasks", fetch)
 
 
 def test_manual_snapshot_pool_cutoff_and_persistence(store, second_store, platform):
@@ -83,7 +83,7 @@ def test_finished_task_contract_and_aggregation(store, second_store, monkeypatch
 
     from elastic_board.common.errors import StoreUnavailable
     from elastic_board.integrations.low_code import timestamp
-    from elastic_board.services.overview import period_metrics
+    from elastic_board.service.overview import period_metrics
 
     rows = [dict(taskId="task-1", taskName="test01", createdTime="2026-11-25 16:30:00",
                  lastQueueTime="2026-11-25 16:30:05", finishTime="2026-11-25 16:53:01",
@@ -182,7 +182,7 @@ def test_real_api_with_mock_platform_and_master_records(serve, store, monkeypatc
     from urllib.error import HTTPError
     from urllib.request import Request, urlopen
 
-    from elastic_board.api import mock_low_code
+    from elastic_board.service import mock_low_code
     from elastic_board.integrations.low_code import timestamp
 
     anchor = timestamp("2026-11-25 09:00:00")
@@ -265,7 +265,7 @@ def test_preview_identifies_unavailable_dependency(serve, monkeypatch):
 
         monkeypatch.delenv("DLROVER_LOW_CODE_FINISHED_TASK_URL", raising=False)
         check("LOW_CODE_TASKS_UNAVAILABLE")
-        monkeypatch.setattr("elastic_board.services.overview.finished_tasks", lambda *args: [])
+        monkeypatch.setattr("elastic_board.service.overview.finished_tasks", lambda *args: [])
         monkeypatch.setenv("DLROVER_GPU_UTILIZATION_URL", endpoint + "/unconfigured")
         check("GPU_UTILIZATION_UNAVAILABLE")
 
@@ -282,7 +282,7 @@ def test_baseline_uses_switch_for_elastic_job_without_adjustment(store, monkeypa
     row = dict(platform_task_id="p", name="training", cluster="c", resource_pool="A",
                schedule_type="弹性调度", submitted_at=10, completed_at=60, queue_seconds=0,
                status="completed")
-    monkeypatch.setattr("elastic_board.services.overview.finished_tasks", lambda *args: [row.copy()])
+    monkeypatch.setattr("elastic_board.service.overview.finished_tasks", lambda *args: [row.copy()])
     job = dict(job_uid="job", job_name="training", cluster="c", namespace="ns")
     store.register(dict(**job, job_type="ElasticJob", platform_task_id="p",
                         elasticity_enabled=switch, status="completed", submitted_at=10,
@@ -329,7 +329,7 @@ def test_overview_prometheus_utilization_window(store, monkeypatch, platform):
     from urllib.parse import parse_qs, urlsplit
 
     from elastic_board.integrations.prometheus import PrometheusBenefits
-    from elastic_board.services.overview import period_metrics
+    from elastic_board.service.overview import period_metrics
 
     def query_range(request, timeout):
         url = urlsplit(request.full_url)
