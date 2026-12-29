@@ -5,13 +5,12 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from elastic_board.api.server import ElasticAPI
 from elastic_board.common.errors import StoreUnavailable
 from elastic_board.services.dashboard import DashboardService
 from elastic_board.services.task_sync import TaskSync, synchronize
 
 
-def test_http_sync_coalesces_requests_and_retains_last_success():
+def test_http_sync_coalesces_requests_and_retains_last_success(serve):
     store = object()
     entered, release = threading.Event(), threading.Event()
     calls = []
@@ -24,11 +23,8 @@ def test_http_sync_coalesces_requests_and_retains_last_success():
         if len(calls) == 2:
             raise StoreUnavailable("offline")
 
-    with ElasticAPI(("127.0.0.1", 0), DashboardService(store)) as server:
-        server.task_sync.close()
-        server.task_sync = TaskSync(store, sync, lambda: clock[0])
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        endpoint = f"http://127.0.0.1:{server.server_port}/api/v1/elastic/task-sync"
+    with serve(DashboardService(store), TaskSync(store, sync, lambda: clock[0])) as base:
+        endpoint = f"{base}/api/v1/elastic/task-sync"
 
         def post(force=False):
             body = json.dumps(dict(cluster="c", force=force)).encode()
@@ -63,7 +59,6 @@ def test_http_sync_coalesces_requests_and_retains_last_success():
             assert len(calls) == 4
         finally:
             release.set()
-            server.shutdown()
 
 
 def test_scoped_sync_historical_window_and_kubernetes_failures(store, monkeypatch):

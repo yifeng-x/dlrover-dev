@@ -4,7 +4,7 @@
 
 ## 后端分包
 
-启动入口 `elastic_board/__main__.py` 负责组装存储、监控客户端和 HTTP 服务。运行命令仍为 `python -m elastic_board` 或 `elastic-board`。
+后端使用 FastAPI 和 Uvicorn。`elastic_board/__main__.py` 处理启动参数，`api/server.py` 中的 `create_app()` 负责应用生命周期、错误响应和中间件，`api/routes.py` 使用 APIRouter 注册 HTTP 接口。
 
 | 子包 | 职责 |
 | --- | --- |
@@ -18,6 +18,19 @@
 新增平台接入放在 integrations，业务流程由 services 编排。domain 不访问数据库或网络。存储仅支持 MySQL 8，启动时通过 MySQLEventStore.from_env() 读取连接配置，缺少必需参数会直接报错。
 
 旧版 Python 内部导入路径已调整。例如 `elastic_board.aggregate.DashboardService` 迁至 `elastic_board.services.dashboard.DashboardService`。HTTP 路径和数据库表结构保持不变。
+
+## FastAPI 启动与运行
+
+安装依赖并设置 MySQL 环境变量后，在 backend 目录任选一种方式启动。Docker 镜像继续使用第一种方式。
+
+```bash
+python -m elastic_board --host 0.0.0.0 --port 8080
+uvicorn elastic_board.api.server:app --host 0.0.0.0 --port 8080 --lifespan on --no-access-log
+```
+
+应用在启动时初始化 MySQL 连接池、可选的 Prometheus 客户端和任务同步器，退出时先等待同步器结束再关闭连接池。保留 ASGI lifespan。每个实例默认运行一个 worker，任务同步状态保存在进程内。同步数据库和外部 HTTP 查询在线程池中执行。
+
+`GET /healthz` 检查进程，`GET /readyz` 检查数据库表是否可读。原有 `/api/v1/elastic/` 接口保持不变。POST 接受带 Content-Length 的 JSON 请求，最大 1 MiB，读取超时 5 秒。默认关闭公开的 OpenAPI 和文档路由，用户和上报端鉴权由网关负责。
 
 ## Kubernetes 独立部署
 
