@@ -1,4 +1,4 @@
-import { submitBaseline } from './api';
+import { submitBaseline } from '../../api/baselines';
 import { useEffect, useRef, useState } from 'react';
 import FormulaTip from '../../shared/FormulaTip';
 import { X, RefreshCw, Info } from 'lucide-react';
@@ -112,7 +112,7 @@ export function CreateBaseline({
       if (save) onSave(result, cluster);
       else setPreview(result);
     } catch (e) {
-      const hint = e instanceof RequestError ? e.formHint : undefined;
+      const hint = e instanceof RequestError ? e.hint : undefined;
       setError(
         hint ||
           (demo && e instanceof Error && !(e instanceof DOMException)
@@ -121,7 +121,9 @@ export function CreateBaseline({
               ? '基线未保存，请重试'
               : '预览暂不可用，请重试'),
       );
-      if (!save || hint) setPreview(null);
+      if (!save || (e instanceof RequestError && (e.status === 409 || e.code === 'INVALID_BASELINE'))) {
+        setPreview(null);
+      }
     } finally {
       setBusy(false);
     }

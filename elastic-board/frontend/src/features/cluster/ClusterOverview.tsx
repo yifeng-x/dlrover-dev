@@ -1,6 +1,9 @@
-import { loadBaselines, loadOverview } from './api';
+import { baselineSchema } from '../../schemas/cluster';
+import { loadBaselines } from '../../api/baselines';
+import { loadOverview } from '../../api/cluster';
+import { errorMessage } from '../../api/http';
 import { useEffect, useState, type ReactNode } from 'react';
-import type { FilterOptions } from '../../shared/useFilterOptions';
+import type { FilterOptions } from '../../schemas/filters';
 import {
   Clock3,
   Cpu,
@@ -12,7 +15,7 @@ import {
   Info,
   type LucideIcon,
 } from 'lucide-react';
-import { DEFAULT_POOL, type Mode } from '../../api/dashboard';
+import { DEFAULT_POOL, type Mode } from '../../api/jobs';
 import { demoDashboard } from '../../mocks/dashboard';
 import { change } from './comparison';
 import './overview.css';
@@ -98,6 +101,7 @@ function OverviewMetric({
 type Props = {
   mode: Mode;
   options: FilterOptions;
+  filterError: string;
   jobs: Job[];
   loadingJobs: boolean;
   jobsFailed: boolean;
@@ -107,6 +111,7 @@ type Props = {
 export default function ClusterOverview({
   mode,
   options,
+  filterError,
   jobs,
   loadingJobs,
   jobsFailed,
@@ -164,9 +169,9 @@ export default function ClusterOverview({
       setSelected(sorted.find((b) => b.id === saved)?.id ?? sorted[0]?.id ?? '');
       setLoadingList(false);
     }
-    function failed() {
+    function failed(cause?: unknown) {
       if (!c.signal.aborted) {
-        setError('基线列表暂不可用');
+        setError(errorMessage(cause, '基线列表暂不可用'));
         setLoadingList(false);
       }
     }
@@ -176,7 +181,7 @@ export default function ClusterOverview({
         const saved = Object.keys(localStorage)
           .filter((k) => k.startsWith(prefix) && k.endsWith(':items'))
           .filter((k) => JSON.parse(k.slice(prefix.length, -6))[0] === cluster)
-          .flatMap((k) => JSON.parse(localStorage.getItem(k) ?? '[]') as Snapshot[]);
+          .flatMap((k) => baselineSchema.array().parse(JSON.parse(localStorage.getItem(k) ?? '[]')));
         apply([...saved, ...exampleBaselines(pool)]);
       } catch {
         failed();
@@ -209,6 +214,7 @@ export default function ClusterOverview({
     end: String(end),
   }).toString();
   const [response, setResponse] = useState<{ scope: string; data: OverviewData } | null>(null);
+  const [overviewError, setOverviewError] = useState('');
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
   useEffect(() => {
     const controller = new AbortController();
@@ -222,8 +228,10 @@ export default function ClusterOverview({
             setPhase('ready');
           }
         })
-        .catch(() => {
-          if (!controller.signal.aborted) setPhase('error');
+        .catch((cause) => {
+          if (controller.signal.aborted) return;
+          setOverviewError(errorMessage(cause, '低开平台任务数据暂不可用'));
+          setPhase('error');
         });
     }
     return () => controller.abort();
@@ -280,7 +288,7 @@ export default function ClusterOverview({
               setCluster(e.target.value);
             }}
           >
-            {!clusters.length && <option value="">未配置集群</option>}
+            {!clusters.length && <option value="">{filterError || '未配置集群'}</option>}
             {clusters.map((c) => (
               <option key={c}>{c}</option>
             ))}
@@ -367,7 +375,9 @@ export default function ClusterOverview({
             {loadingList
               ? '正在加载基线…'
               : error ||
-                (!cluster ? '请先在 ConfigMap 中配置集群' : '当前集群暂无此类型的基线，请创建基线。')}
+                (!cluster
+                  ? filterError || '请先在 ConfigMap 中配置集群'
+                  : '当前集群暂无此类型的基线，请创建基线。')}
           </span>
         )}
         {error && (
@@ -647,7 +657,7 @@ export default function ClusterOverview({
                 {(demo ? loadingJobs || activityLoading : cluster && phase === 'loading')
                   ? '正在加载任务…'
                   : !demo && phase === 'error'
-                    ? '低开平台任务数据暂不可用'
+                    ? overviewError
                     : demo && jobsFailed
                       ? '作业列表暂不可用'
                       : '当前筛选下暂无任务'}
@@ -669,7 +679,9 @@ export default function ClusterOverview({
           onSave={(b, savedCluster) => {
             const savedKey = mode + ':baseline:' + JSON.stringify([savedCluster, pool]);
             if (demo) {
-              const previous: Snapshot[] = JSON.parse(localStorage.getItem(savedKey + ':items') || '[]');
+              const previous = baselineSchema
+                .array()
+                .parse(JSON.parse(localStorage.getItem(savedKey + ':items') || '[]'));
               localStorage.setItem(
                 savedKey + ':items',
                 JSON.stringify([b, ...previous.filter((i) => i.id !== b.id)]),

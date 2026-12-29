@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { demoDashboard } from '../mocks/dashboard';
-import { dashboardSchema, filteredEvents, isEffectiveEvent, fmt, gainValue, jctValues, elapsedJct } from './dashboard';
+import { dashboardSchema } from '../schemas/jobs';
+import { filteredEvents, isEffectiveEvent, fmt, gainValue, jctValues, elapsedJct } from './dashboard';
 
 describe('收益口径与空值', () => {
   it('任务级 JCT 按提交到完成计算，不能使用剩余时间收益率', () => {

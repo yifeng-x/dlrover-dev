@@ -1,6 +1,5 @@
 import { requestJson } from './http';
-import { z } from 'zod';
-import { dashboardSchema, jobSchema } from '../domain/dashboard';
+import { dashboardSchema, jobListSchema } from '../schemas/jobs';
 import { demoDashboard, demoJobs } from '../mocks/dashboard';
 
 export const DEFAULT_POOL = 'default';
@@ -23,20 +22,17 @@ export async function loadJobs(
       ),
     };
   const query = new URLSearchParams({ resource_pool: DEFAULT_POOL, ...filters }).toString();
-  return requestJson('作业列表', '/api/v1/elastic/jobs' + (query ? '?' + query : ''), { signal }, (body) =>
-    z.object({ items: z.array(jobSchema) }).parse(body),
-  );
+  return requestJson('作业列表', `/jobs?${query}`, { signal }, jobListSchema);
 }
+
 export async function loadDashboard(mode: Mode, uid: string, signal: AbortSignal) {
   if (mode === 'demo') return dashboardSchema.parse(demoDashboard(uid));
-  return requestJson(
+  const result = await requestJson(
     '任务分析',
-    `/api/v1/elastic/jobs/${encodeURIComponent(uid)}/dashboard`,
+    `/jobs/${encodeURIComponent(uid)}/dashboard`,
     { signal },
-    (body) => {
-      const result = dashboardSchema.parse(body);
-      if (result.job.uid !== uid) throw new Error('接口返回的作业 UID 不匹配，已拒绝显示。');
-      return result;
-    },
+    dashboardSchema,
   );
+  if (result.job.uid !== uid) throw new Error('接口返回的作业 UID 不匹配，已拒绝显示。');
+  return result;
 }

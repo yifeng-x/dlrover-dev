@@ -9,12 +9,15 @@
 | 目录 | 职责 |
 | --- | --- |
 | `app/` | 看板布局、侧栏、跨页面跳转、任务选择状态和全局样式 |
-| `features/cluster/` | 集群总览、基线创建与比较、GPU 趋势和集群专用请求 |
+| `features/cluster/` | 集群总览、基线创建与比较、GPU 趋势 |
 | `features/task/` | 单任务收益、训练趋势、弹性事件表格与详情、任务同步 |
-| `api/` | HTTP 请求与错误处理、通用作业列表和任务详情接口 |
-| `domain/` | Zod 数据契约、共享类型、JCT 与事件收益计算 |
+| `api/` | 统一请求前缀和错误处理，按任务、集群、基线、同步和筛选拆分接口 |
+| `schemas/` | Zod 响应校验和推导出的 TypeScript 类型 |
+| `domain/` | JCT 与事件收益计算 |
 | `shared/` | 共用组件和筛选配置 Hook |
 | `mocks/` | 跨页面使用的演示任务和事件 |
+
+`api/http.ts` 中的 `API_PREFIX` 默认为 `/api/v1/elastic`。业务接口传入相对路径和对应的 Zod 模型。Hook 负责轮询、取消请求和页面状态。切换后端地址时配置 Nginx 或 Vite 代理即可。
 
 新增功能优先放在对应的 features 子目录。集群与任务页面通过 App 回调联动，避免互相导入页面组件。集群专用基线样例位于 `features/cluster/demo.ts`。修改演示数据或接口契约后，在两个终端分别运行 `node scripts/showcase-mock.mjs` 和 `node scripts/check-showcase.mjs` 检查样例。
 

@@ -1,9 +1,10 @@
+import { errorMessage } from '../api/http';
 import Sidebar, { type Page } from './Sidebar';
 import { useFilterOptions } from '../shared/useFilterOptions';
 import { useTaskSync } from '../features/task/useTaskSync';
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Info, RefreshCw, TriangleAlert } from 'lucide-react';
-import { DEFAULT_POOL, loadDashboard, loadJobs, type Mode } from '../api/dashboard';
+import { DEFAULT_POOL, loadDashboard, loadJobs, type Mode } from '../api/jobs';
 import { type Dashboard, type Job, filteredEvents, dateTime } from '../domain/dashboard';
 import Trend from '../features/task/Trend';
 import ClusterOverview from '../features/cluster/ClusterOverview';
@@ -27,7 +28,7 @@ export default function App() {
   const [taskCluster, setTaskCluster] = useState('');
   const elasticJobs = jobs.filter((j) => j.job_type === 'ElasticJob');
   const [refresh, setRefresh] = useState(0);
-  const options = useFilterOptions(mode === 'api', refresh, tab);
+  const { options, error: filterError } = useFilterOptions(mode === 'api', refresh, tab);
   const clusters =
     mode === 'api'
       ? options.map((o) => o.cluster)
@@ -35,7 +36,7 @@ export default function App() {
   const cluster = clusters.includes(taskCluster) ? taskCluster : '';
   const pool = DEFAULT_POOL;
   const scopeKey = JSON.stringify([mode, cluster, pool]);
-  const [scoped, setScoped] = useState<{ key: string; items: Job[]; failed: boolean } | null>(null);
+  const [scoped, setScoped] = useState<{ key: string; items: Job[]; error: string } | null>(null);
   const needsScope = tab === 'task' && !!cluster;
   const matchingJobs = needsScope ? (scoped?.key === scopeKey ? scoped.items : []) : elasticJobs;
   const visibleJobs = matchingJobs.filter((job) => clusters.includes(job.cluster));
@@ -44,8 +45,8 @@ export default function App() {
   const uid =
     visibleJobs.find((j) => j.uid === chosenUid)?.uid ?? (linkedUid ? '' : (visibleJobs[0]?.uid ?? ''));
   const [data, setData] = useState<Dashboard | null>(null),
-    [jobsFailed, setJobsFailed] = useState(false),
-    [taskFailed, setTaskFailed] = useState(false),
+    [jobsError, setJobsError] = useState(''),
+    [detailError, setDetailError] = useState(''),
     [listLoading, setListLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const loading = listLoading || (tab === 'task' && detailLoading);
@@ -73,13 +74,13 @@ export default function App() {
     if (!readJobList) {
       setJobs([]);
       setListLoading(false);
-      setJobsFailed(false);
+      setJobsError('');
       return;
     }
     const controller = new AbortController();
     setListLoading(true);
-    setTaskFailed(false);
-    setJobsFailed(false);
+    setDetailError('');
+    setJobsError('');
     loadJobs(mode, controller.signal, tab === 'task' ? { job_type: 'ElasticJob' } : {})
       .then(({ items }) => {
         if (controller.signal.aborted) return;
@@ -87,9 +88,9 @@ export default function App() {
         setUid((previous) => previous || items[0]?.uid || '');
         setListLoading(false);
       })
-      .catch(() => {
+      .catch((cause) => {
         if (!controller.signal.aborted) {
-          setJobsFailed(true);
+          setJobsError(errorMessage(cause, '作业列表暂不可用'));
           setListLoading(false);
         }
       });
@@ -101,10 +102,11 @@ export default function App() {
     const filters = { job_type: 'ElasticJob', ...(cluster && { cluster }), resource_pool: pool };
     loadJobs(mode, controller.signal, filters)
       .then(({ items }) => {
-        if (!controller.signal.aborted) setScoped({ key: scopeKey, items, failed: false });
+        if (!controller.signal.aborted) setScoped({ key: scopeKey, items, error: '' });
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setScoped({ key: scopeKey, items: [], failed: true });
+      .catch((cause) => {
+        if (!controller.signal.aborted)
+          setScoped({ key: scopeKey, items: [], error: errorMessage(cause, '作业列表暂不可用') });
       });
     return () => controller.abort();
   }, [needsScope, mode, cluster, pool, scopeKey, refresh]);
@@ -113,21 +115,21 @@ export default function App() {
     if (!uid) {
       setDetailLoading(false);
       setData(null);
-      setTaskFailed(false);
+      setDetailError('');
       return;
     }
     const controller = new AbortController();
     setDetailLoading(true);
     setData(null);
-    setTaskFailed(false);
+    setDetailError('');
     loadDashboard(mode, uid, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
         setData(result);
         setSelected(result.events[0]?.id ?? '');
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setTaskFailed(true);
+      .catch((cause) => {
+        if (!controller.signal.aborted) setDetailError(errorMessage(cause, '任务分析暂不可用'));
       })
       .finally(() => {
         if (!controller.signal.aborted) setDetailLoading(false);
@@ -139,7 +141,7 @@ export default function App() {
   const events = data ? filteredEvents(data.events, filter, query, from) : [];
   const active = events.find((e) => e.id === selected) ?? events[0];
   const taskLoading = loading || (needsScope && scoped?.key !== scopeKey);
-  const taskError = (jobsFailed && !data) || taskFailed || (needsScope && scoped?.failed);
+  const taskError = (!data && jobsError) || detailError || (needsScope && scoped?.error);
   return (
     <div className="shell">
       <Sidebar page={tab} ready={!!data && !taskLoading && !taskError} navigate={navigate} />
@@ -199,9 +201,10 @@ export default function App() {
             key={mode}
             mode={mode}
             options={options}
+            filterError={filterError}
             jobs={masterJobs}
-            loadingJobs={loading && !jobs.length && !jobsFailed}
-            jobsFailed={jobsFailed}
+            loadingJobs={loading && !jobs.length && !jobsError}
+            jobsFailed={!!jobsError}
             onRefresh={() => setRefresh((v) => v + 1)}
             onJob={(job) => {
               setLinkedUid(job.dlrover_uid ?? job.uid);
@@ -227,7 +230,7 @@ export default function App() {
                     setUid(uid);
                   }}
                 >
-                  <option value="">{clusters.length ? '全部集群' : '未配置集群'}</option>
+                  <option value="">{clusters.length ? '全部集群' : filterError || '未配置集群'}</option>
                   {clusters.map((c) => (
                     <option key={c}>{c}</option>
                   ))}
@@ -275,7 +278,7 @@ export default function App() {
                 {taskSync.status.state === 'running'
                   ? '任务信息同步中 · '
                   : taskSync.status.state === 'failed'
-                    ? '同步未完成，保留已有数据 · '
+                    ? (taskSync.status.error || '同步未完成') + '，保留已有数据 · '
                     : ''}
                 最近成功同步：
                 {taskSync.status.last_success_at ? dateTime(taskSync.status.last_success_at) : '暂无'}
@@ -289,12 +292,12 @@ export default function App() {
             ) : taskError ? (
               <div className="panel error" role="alert">
                 <TriangleAlert />
-                <h2>{jobsFailed ? '作业列表暂不可用' : '任务分析暂不可用'}</h2>
+                <h2>{taskError}</h2>
                 <button onClick={() => setRefresh((v) => v + 1)}>重试</button>
               </div>
             ) : !data ? (
               <div className="panel empty">
-                {linkedUid ? '任务信息待同步' : '当前范围暂无 ElasticJob 任务'}
+                {filterError || (linkedUid ? '任务信息待同步' : '当前范围暂无 ElasticJob 任务')}
               </div>
             ) : (
               <>

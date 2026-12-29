@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { loadDashboard, type Mode } from '../../api/dashboard';
+import { loadDashboard, type Mode } from '../../api/jobs';
 import { isEffectiveEvent } from '../../domain/dashboard';
 import { type Activity } from './model';
 

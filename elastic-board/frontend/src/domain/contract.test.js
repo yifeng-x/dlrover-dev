@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { expect, it } from 'vitest';
-import { dashboardSchema } from './dashboard';
+import { dashboardSchema } from '../schemas/jobs';
 
 it.runIf(process.env.BOARD_CONTRACT_TEST === '1')('Python 聚合结果符合前端协议，未知生命周期和缺失时效不补造', () => {
   const script = `
