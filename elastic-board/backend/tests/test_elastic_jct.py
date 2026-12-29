@@ -15,7 +15,6 @@ import pytest
 
 from elastic_board.domain.jct import durations, statistics
 from elastic_board.services.dashboard import DashboardService
-from elastic_board.storage.sqlite_store import EventStore
 
 
 @pytest.mark.parametrize(
@@ -66,9 +65,7 @@ def test_jct_statistics_exclude_incomplete_and_use_nearest_rank():
     assert statistics([], 100)["p95_seconds"] is None
 
 
-def test_jct_persists_completion_and_ignores_stale_snapshots(tmp_path):
-    path = tmp_path / "jct.sqlite3"
-    store = EventStore(path)
+def test_jct_persists_completion_and_ignores_stale_snapshots(store, second_store):
     job = dict(job_uid="job", cluster="c", namespace="n", submitted_at=100)
     store.register(dict(job, status="running", lifecycle_observed_at=110))
     service = DashboardService(store, clock=lambda: 200)
@@ -85,7 +82,7 @@ def test_jct_persists_completion_and_ignores_stale_snapshots(tmp_path):
     assert not store.register(
         dict(job, status="running", lifecycle_observed_at=120)
     )
-    service = DashboardService(EventStore(path), clock=lambda: 300)
+    service = DashboardService(second_store, clock=lambda: 300)
     jct = service.dashboard("job")["jct"]
     assert jct["actual_seconds"] == jct["elapsed_seconds"] == 80
     assert jct["baseline_seconds"] is None
@@ -96,8 +93,7 @@ def test_jct_persists_completion_and_ignores_stale_snapshots(tmp_path):
     assert service.jct_statistics(namespace="other")["total_jobs"] == 0
 
 
-def test_submission_window_includes_later_completion_and_missing(tmp_path):
-    store = EventStore(tmp_path / "window.db")
+def test_submission_window_includes_later_completion_and_missing(store):
     for uid, start, status, end in [
         ("before", 99, "completed", 150),
         ("left", 100, "completed", 400),
@@ -122,8 +118,7 @@ def test_submission_window_includes_later_completion_and_missing(tmp_path):
             service.jct_statistics(submitted_from=start, submitted_to=end)
 
 
-def test_pre_adjustment_baseline_uses_original_steps_and_queue(tmp_path):
-    store = EventStore(tmp_path / "baseline.db")
+def test_pre_adjustment_baseline_uses_original_steps_and_queue(store):
     job = dict(job_uid="job", submitted_at=100, status="running", lifecycle_observed_at=900)
     store.register(job)
     training = dict(

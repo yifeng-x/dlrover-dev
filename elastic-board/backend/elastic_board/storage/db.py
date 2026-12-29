@@ -16,6 +16,7 @@
 import os
 
 from sqlalchemy import URL, create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from elastic_board.common.errors import ValidationError
@@ -23,6 +24,8 @@ from elastic_board.common.errors import ValidationError
 
 class Database:
     def __init__(self, url, connect_args=None):
+        if make_url(url).get_backend_name() != "mysql":
+            raise ValidationError("Elastic Board requires MySQL")
         self.engine = create_engine(
             url,
             pool_size=20,

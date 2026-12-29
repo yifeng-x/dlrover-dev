@@ -20,9 +20,7 @@ from sqlalchemy import (
     Column,
     ForeignKey,
     Index,
-    Integer,
     String,
-    Text,
     UniqueConstraint,
 )
 from sqlalchemy.dialects import mysql
@@ -32,9 +30,7 @@ Base = declarative_base()
 
 
 def identifier():
-    return String(512).with_variant(
-        mysql.VARCHAR(512, collation="utf8mb4_bin"), "mysql"
-    )
+    return mysql.VARCHAR(512, collation="utf8mb4_bin")
 
 
 class ElasticJob(Base):
@@ -63,10 +59,7 @@ class ElasticJob(Base):
     elasticity_enabled = Column(Boolean)
 
     def to_dict(self):
-        return {
-            column.name: getattr(self, column.name)
-            for column in self.__table__.columns
-        }
+        return {column.name: getattr(self, column.name) for column in self.__table__.columns}
 
 
 class ElasticEvent(Base):
@@ -82,9 +75,7 @@ class ElasticEvent(Base):
     )
 
     seq = Column(
-        BigInteger()
-        .with_variant(mysql.BIGINT(unsigned=True), "mysql")
-        .with_variant(Integer, "sqlite"),
+        mysql.BIGINT(unsigned=True),
         primary_key=True,
         autoincrement=True,
     )
@@ -95,9 +86,7 @@ class ElasticEvent(Base):
         nullable=False,
     )
     occurred_at = Column(BigInteger, nullable=False)
-    payload = Column(
-        Text().with_variant(mysql.LONGTEXT(), "mysql"), nullable=False
-    )
+    payload = Column(mysql.LONGTEXT(), nullable=False)
 
 
 class ClusterBaseline(Base):
@@ -115,4 +104,4 @@ class ClusterBaseline(Base):
     period_end = Column(BigInteger)
     metrics_snapshot = Column(JSON)
     created_at = Column(BigInteger)
-    payload = Column(Text().with_variant(mysql.LONGTEXT(), "mysql"), nullable=False)
+    payload = Column(mysql.LONGTEXT(), nullable=False)

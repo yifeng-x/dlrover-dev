@@ -15,7 +15,6 @@
 
 import json
 import os
-import sqlite3
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -114,7 +113,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise StoreUnavailable("Draining")
                 self.server.service.store.health()
                 return self.send_json(200, {"status": "ready"})
-            except (StoreUnavailable, sqlite3.Error) as exc:
+            except StoreUnavailable as exc:
                 logger.warning("Dashboard readiness failed, draining=%s, error=%s.",
                                self.server.draining, failure_detail(exc))
                 return self.send_json(503, {"status": "not_ready"})
@@ -220,7 +219,7 @@ class Handler(BaseHTTPRequestHandler):
         except KeyError:
             logger.warning("Dashboard lookup failed, operation=%s, reason=not_found.", self.operation)
             self.send_json(404, {"code": "JOB_NOT_FOUND"})
-        except (ValueError, sqlite3.Error, StoreUnavailable) as exc:
+        except (ValueError, StoreUnavailable) as exc:
             logger.warning("Dashboard read failed, operation=%s, error=%s.", self.operation, failure_detail(exc))
             self.send_json(503, {"code": "DATA_UNAVAILABLE"})
 
@@ -299,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
             logger.warning("Dashboard rejected record, operation=%s, job_uid=%r, state=%.64r, error=%s.",
                            self.operation, uid, state_name, failure_detail(exc))
             self.send_json(422, {"code": "INVALID_RECORD"})
-        except (sqlite3.Error, StoreUnavailable) as exc:
+        except StoreUnavailable as exc:
             if path.startswith("/api/v1/elastic/baselines"):
                 code = "BASELINE_STORAGE_UNAVAILABLE"
                 if isinstance(exc, LowCodeUnavailable):

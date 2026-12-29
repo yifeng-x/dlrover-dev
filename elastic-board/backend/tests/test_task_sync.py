@@ -9,11 +9,10 @@ from elastic_board.api.server import ElasticAPI
 from elastic_board.common.errors import StoreUnavailable
 from elastic_board.services.dashboard import DashboardService
 from elastic_board.services.task_sync import TaskSync, synchronize
-from elastic_board.storage.sqlite_store import EventStore
 
 
-def test_http_sync_coalesces_requests_and_retains_last_success(tmp_path):
-    store = EventStore(tmp_path / "jobs.db")
+def test_http_sync_coalesces_requests_and_retains_last_success():
+    store = object()
     entered, release = threading.Event(), threading.Event()
     calls = []
     clock = [1000]
@@ -67,8 +66,7 @@ def test_http_sync_coalesces_requests_and_retains_last_success(tmp_path):
             server.shutdown()
 
 
-def test_scoped_sync_historical_window_and_kubernetes_failures(tmp_path, monkeypatch):
-    store = EventStore(tmp_path / "jobs.db")
+def test_scoped_sync_historical_window_and_kubernetes_failures(store, monkeypatch):
     for uid, pool in (("a", "A"), ("b", "B")):
         store.register(dict(job_uid=uid, namespace="train", cluster="c", job_type="ElasticJob",
                             resource_pool=pool, status="running", lifecycle_observed_at=2))
@@ -113,10 +111,9 @@ def test_unscoped_sync_uses_only_configured_clusters(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("platform_offline", [False, True])
-def test_kubernetes_completion_independent_of_platform(tmp_path, monkeypatch, platform_offline):
+def test_kubernetes_completion_independent_of_platform(store, monkeypatch, platform_offline):
     from elastic_board.services import task_sync
 
-    store = EventStore(tmp_path / "jobs.db")
     for uid in ("u", "missing"):
         store.register(dict(job_uid=uid, namespace="train", cluster="c", job_type="ElasticJob",
                             status="running", lifecycle_observed_at=2))

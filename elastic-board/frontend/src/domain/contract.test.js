@@ -4,18 +4,20 @@ import { dashboardSchema } from './dashboard';
 
 it.runIf(process.env.BOARD_CONTRACT_TEST === '1')('Python 聚合结果符合前端协议，未知生命周期和缺失时效不补造', () => {
   const script = `
-import json, tempfile
-from pathlib import Path
-from elastic_board.storage.sqlite_store import EventStore
+import json
+from unittest.mock import Mock
 from elastic_board.services.dashboard import DashboardService
-with tempfile.TemporaryDirectory() as directory:
-    store = EventStore(Path(directory) / 'events.db')
-    store.append(dict(schema_version=1, event_id='contract', occurred_at=100,
-        event_type='evaluated', plan_id='plan', job=dict(job_uid='contract-job'),
-        benefit=dict(mode='enforce', objective='time', evaluation_status='negative',
-            estimates=dict(current_throughput=2, candidate_throughput=1,
-                time_gain_seconds=-20, gpu_hours_saved=-1, gain_ratio=-.2))))
-    print(json.dumps(DashboardService(store).dashboard('contract-job')))
+
+job = dict(uid="contract-job", name="contract-job", cluster="default",
+           namespace="default", status="unknown", submitted_at=None, completed_at=None)
+event = dict(schema_version=1, event_id='contract', occurred_at=100,
+    event_type='evaluated', plan_id='plan', job=dict(job_uid=job["uid"]),
+    benefit=dict(mode='enforce', objective='time', evaluation_status='negative',
+        estimates=dict(current_throughput=2, candidate_throughput=1,
+            time_gain_seconds=-20, gpu_hours_saved=-1, gain_ratio=-.2)))
+store = Mock()
+store.read.return_value = (job, [event])
+print(json.dumps(DashboardService(store).dashboard(job["uid"])))
 `;
   const result = JSON.parse(execFileSync('python3', ['-c', script], {
     encoding: 'utf-8',

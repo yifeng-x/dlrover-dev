@@ -11,7 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Record validation and serialization shared by both event stores."""
+"""Record validation and serialization for the MySQL event store."""
 import json
 
 from elastic_board.common.errors import ValidationError

@@ -44,10 +44,10 @@ def parse_args(argv=None):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = parse_args()
-    from elastic_board.storage.factory import create_store
+    from elastic_board.storage.mysql_store import MySQLEventStore
 
     with ExitStack() as cleanup:
-        store = create_store()
+        store = MySQLEventStore.from_env()
         cleanup.callback(store.close)
         prometheus_url = os.getenv("DLROVER_PROMETHEUS_URL")
         prometheus = (

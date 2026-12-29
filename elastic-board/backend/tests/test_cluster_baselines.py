@@ -1,11 +1,12 @@
 import json
-import sqlite3
+from importlib.resources import files
+from unittest.mock import Mock
 
 import pytest
+from sqlalchemy import text
 
 from elastic_board.services.baselines import preview
 from elastic_board.services.dashboard import DashboardService
-from elastic_board.storage.sqlite_store import EventStore
 
 
 @pytest.fixture
@@ -21,9 +22,7 @@ def platform(monkeypatch):
     monkeypatch.setattr("elastic_board.services.overview.finished_tasks", fetch)
 
 
-def test_manual_snapshot_pool_cutoff_and_persistence(tmp_path, platform):
-    path = tmp_path / "test.db"
-    store = EventStore(path)
+def test_manual_snapshot_pool_cutoff_and_persistence(store, second_store, platform):
     service = DashboardService(store, clock=lambda: 100)
     for uid, pool in (("one", "A"), ("two", "B")):
         store.register(dict(job_uid=uid, cluster="c", resource_pool=pool,
@@ -37,12 +36,12 @@ def test_manual_snapshot_pool_cutoff_and_persistence(tmp_path, platform):
     assert store.baselines("c") == []
     store.save_baseline(snap)
     store.save_baseline(snap)
-    assert EventStore(path).baselines("c") == [snap]
+    assert second_store.baselines("c") == [snap]
     assert store.baselines("c", "disabled", "A") == [snap]
     assert store.baselines("c", "enabled", "A") == []
     assert store.baselines("c", "disabled", "") == [snap]
     with store.connect() as db:
-        row = db.execute("SELECT * FROM cluster_baselines").fetchone()
+        row = db.execute(text("SELECT * FROM cluster_baselines")).mappings().one()
         assert (row["baseline_name"], row["baseline_type"], row["period_start"], row["period_end"]) == ("test", "disabled", 5, 65)
         assert row["created_at"] > 0
         assert json.loads(row["metrics_snapshot"]) == snap["metrics"]
@@ -51,8 +50,7 @@ def test_manual_snapshot_pool_cutoff_and_persistence(tmp_path, platform):
             preview(service, dict(form, **change))
 
 
-def test_snapshot_counts_adjustments_once_and_keeps_queue_evidence(tmp_path, platform):
-    store = EventStore(tmp_path / "events.db")
+def test_snapshot_counts_adjustments_once_and_keeps_queue_evidence(store, platform):
     job = dict(job_uid="training", cluster="c", namespace="ns", name="training")
     store.register(dict(**job, job_type="ElasticJob", elasticity_enabled=True, resource_pool="A", status="completed", submitted_at=10,
                         completed_at=70, lifecycle_observed_at=71))
@@ -78,7 +76,7 @@ def test_snapshot_counts_adjustments_once_and_keeps_queue_evidence(tmp_path, pla
     assert store.save_baseline(snapshot)["metrics"] == snapshot["metrics"]
 
 
-def test_finished_task_contract_and_aggregation(tmp_path, monkeypatch):
+def test_finished_task_contract_and_aggregation(store, second_store, monkeypatch):
     import io
     import json
     from urllib.parse import parse_qs, urlsplit
@@ -114,7 +112,6 @@ def test_finished_task_contract_and_aggregation(tmp_path, monkeypatch):
 
     monkeypatch.setenv("DLROVER_LOW_CODE_BASE_URL", "http://platform/")
     monkeypatch.setattr("elastic_board.integrations.low_code.urlopen", get)
-    store = EventStore(tmp_path / "tasks.db")
     store.register(dict(job_uid="dl-2", cluster="cluster01", platform_type="low_code",
                         platform_task_id="task-2", elasticity_enabled=True, submitted_at=timestamp(rows[1]["createdTime"]),
                         resource_pool="潮汐资源池", status="running", lifecycle_observed_at=timestamp(rows[1]["finishTime"])))
@@ -128,7 +125,7 @@ def test_finished_task_contract_and_aggregation(tmp_path, monkeypatch):
     assert metrics["gpu_source"] == "mock"
     assert [j["job_type"] for j in period["jobs"]] == ["Common", "ElasticJob"]
     assert [j["dlrover_uid"] for j in period["jobs"]] == [None, "dl-2"]
-    persisted = DashboardService(EventStore(tmp_path / "tasks.db"), clock=lambda: end)
+    persisted = DashboardService(second_store, clock=lambda: end)
     detail = persisted.dashboard("dl-2")
     assert detail["job"]["timing_source"] == "platform"
     assert detail["job"]["queue_seconds"] == 45
@@ -139,7 +136,7 @@ def test_finished_task_contract_and_aggregation(tmp_path, monkeypatch):
     snapshot = preview(service, dict(name="v1", kind="enabled", cluster="cluster01",
                        confirmed=True, strategy="v1", start=start, end=end))
     assert snapshot["metrics"] == dict(metrics, gpu_markers=[])
-    unlinked = period_metrics(DashboardService(EventStore(tmp_path / "empty.db")),
+    unlinked = period_metrics(DashboardService(Mock(jobs=Mock(return_value=[]))),
                               "cluster01", "", start, end, end)
     assert [(j["job_type"], j["dlrover_uid"]) for j in unlinked["jobs"]] == [
         ("Common", None), ("ElasticJob", None)]
@@ -148,7 +145,7 @@ def test_finished_task_contract_and_aggregation(tmp_path, monkeypatch):
         period_metrics(service, "cluster01", "", start, end, end)
 
 
-def test_baseline_http_preview_save_and_reload(tmp_path, platform):
+def test_baseline_http_preview_save_and_reload(store, second_store, platform):
     import json
     import threading
     from urllib.error import HTTPError
@@ -156,7 +153,6 @@ def test_baseline_http_preview_save_and_reload(tmp_path, platform):
 
     from elastic_board.api.server import ElasticAPI
 
-    store = EventStore(tmp_path / "baseline.db")
     service = DashboardService(store, clock=lambda: 100)
     with ElasticAPI(("127.0.0.1", 0), service) as server:
         thread = threading.Thread(target=server.serve_forever)
@@ -185,11 +181,11 @@ def test_baseline_http_preview_save_and_reload(tmp_path, platform):
         finally:
             server.shutdown()
             thread.join()
-    assert EventStore(tmp_path / "baseline.db").baselines("c", "disabled", "A") == [snapshot]
+    assert second_store.baselines("c", "disabled", "A") == [snapshot]
 
 
 @pytest.mark.parametrize("mock_mode", [False, True])
-def test_real_api_with_mock_platform_and_master_records(tmp_path, monkeypatch, mock_mode):
+def test_real_api_with_mock_platform_and_master_records(store, monkeypatch, mock_mode):
     import json
     import threading
     from urllib.error import HTTPError
@@ -200,7 +196,6 @@ def test_real_api_with_mock_platform_and_master_records(tmp_path, monkeypatch, m
     from elastic_board.integrations.low_code import timestamp
 
     anchor = timestamp("2026-11-25 09:00:00")
-    store = EventStore(tmp_path / "mock-platform.db")
     service = DashboardService(store, clock=lambda: anchor + 15000)
     monkeypatch.setenv("DLROVER_CLUSTER", "test")
     monkeypatch.setenv("DLROVER_LOW_CODE_MOCK_POOL", "A")
@@ -265,7 +260,7 @@ def test_real_api_with_mock_platform_and_master_records(tmp_path, monkeypatch, m
             thread.join()
 
 
-def test_preview_identifies_unavailable_dependency(tmp_path, monkeypatch):
+def test_preview_identifies_unavailable_dependency(monkeypatch):
     import json
     import threading
     from urllib.error import HTTPError
@@ -274,7 +269,7 @@ def test_preview_identifies_unavailable_dependency(tmp_path, monkeypatch):
     from elastic_board.api.server import ElasticAPI
     from elastic_board.common.errors import StoreUnavailable
 
-    service = DashboardService(EventStore(tmp_path / "test.db"), clock=lambda: 100)
+    service = DashboardService(Mock(jobs=Mock(return_value=[])), clock=lambda: 100)
     form = dict(cluster="c", start=5, end=65, kind="disabled", name="test", confirmed=True)
     with ElasticAPI(("127.0.0.1", 0), service) as server:
         thread = threading.Thread(target=server.serve_forever)
@@ -306,12 +301,11 @@ def test_preview_identifies_unavailable_dependency(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("switch", [True, False, None])
-def test_baseline_uses_switch_for_elastic_job_without_adjustment(tmp_path, monkeypatch, switch):
+def test_baseline_uses_switch_for_elastic_job_without_adjustment(store, monkeypatch, switch):
     row = dict(platform_task_id="p", name="training", cluster="c", resource_pool="A",
                schedule_type="弹性调度", submitted_at=10, completed_at=60, queue_seconds=0,
                status="completed")
     monkeypatch.setattr("elastic_board.services.overview.finished_tasks", lambda *args: [row.copy()])
-    store = EventStore(tmp_path / "switch.db")
     job = dict(job_uid="job", job_name="training", cluster="c", namespace="ns")
     store.register(dict(**job, job_type="ElasticJob", platform_task_id="p",
                         elasticity_enabled=switch, status="completed", submitted_at=10,
@@ -332,24 +326,28 @@ def test_baseline_uses_switch_for_elastic_job_without_adjustment(tmp_path, monke
         with pytest.raises(ValueError, match="training.*调整执行记录"):
             preview(service, dict(form, kind="disabled"))
 
-def test_upgrade_existing_baseline_columns(tmp_path):
-    path = tmp_path / "legacy.db"
+def test_upgrade_existing_baseline_columns(store):
     snapshot = dict(id="legacy", cluster="c", kind="disabled", name="saved", start=10,
                     end=20, resource_pool="A", metrics={"measured_jobs": 1}, cutoff=30)
-    with sqlite3.connect(path) as db:
-        db.execute("CREATE TABLE cluster_baselines(id TEXT PRIMARY KEY,cluster TEXT,payload TEXT)")
-        db.execute("INSERT INTO cluster_baselines VALUES(?,?,?)", ("legacy", "c", json.dumps(snapshot)))
-    store = EventStore(path)
+    migration = files("elastic_board.storage").joinpath("sql/migrate_baselines.sql").read_text()
+    with store.connect() as session:
+        session.execute(text("DROP TABLE cluster_baselines"))
+        session.execute(text("CREATE TABLE cluster_baselines(id VARCHAR(64) PRIMARY KEY, cluster VARCHAR(512), payload TEXT)"))
+        session.execute(text("INSERT INTO cluster_baselines VALUES('legacy','c',:payload)"),
+                        {"payload": json.dumps(snapshot)})
+        for stmt in migration.split(";"):
+            if stmt.strip():
+                session.connection().exec_driver_sql(stmt)
     assert store.baselines("c", "disabled", "") == [snapshot]
     with store.connect() as db:
-        row = db.execute("SELECT * FROM cluster_baselines").fetchone()
+        row = db.execute(text("SELECT * FROM cluster_baselines")).mappings().one()
         assert row["period_start"] == 10 and row["period_end"] == 20
         assert row["baseline_type"] == "disabled" and row["baseline_name"] == "saved"
         assert json.loads(row["metrics_snapshot"]) == snapshot["metrics"]
         assert row["created_at"] is None
 
 
-def test_overview_prometheus_utilization_window(tmp_path, monkeypatch, platform):
+def test_overview_prometheus_utilization_window(store, monkeypatch, platform):
     from io import BytesIO
     from urllib.parse import parse_qs, urlsplit
 
@@ -385,7 +383,7 @@ def test_overview_prometheus_utilization_window(tmp_path, monkeypatch, platform)
 
     monkeypatch.setenv("DLROVER_GPU_RESOURCE_QUERY", "job_counts")
     monkeypatch.setattr("elastic_board.integrations.prometheus.urlopen", query_range)
-    service = DashboardService(EventStore(tmp_path / "events.db"),
+    service = DashboardService(store,
                                PrometheusBenefits("http://prometheus"))
     metrics = period_metrics(service, "c", "", 100, 104, 104)["metrics"]
     assert metrics["gpu_source"] == "prometheus"

@@ -12,12 +12,12 @@
 | services | 单任务看板、集群总览、历史基线、任务同步与匹配 |
 | domain | 事件分组、收益评估、JCT 和作业分类规则 |
 | integrations | 低开平台、Prometheus、GPU 指标接口和 Kubernetes |
-| storage | MySQL、SQLite、记录校验与序列化、数据模型及 sql/ 脚本 |
+| storage | MySQL、记录校验与序列化、数据模型及 sql/ 脚本 |
 | common | 数值校验、异常、日志、诊断及筛选配置 |
 
-新增平台接入放在 integrations，业务流程由 services 编排。domain 不访问数据库或网络。MySQL 和 SQLite 共用 storage/records.py 中的写入规则。
+新增平台接入放在 integrations，业务流程由 services 编排。domain 不访问数据库或网络。存储仅支持 MySQL 8，启动时通过 MySQLEventStore.from_env() 读取连接配置，缺少必需参数会直接报错。
 
-旧版 Python 内部导入路径已调整。例如 `elastic_board.aggregate.DashboardService` 迁至 `elastic_board.services.dashboard.DashboardService`，`elastic_board.store.EventStore` 迁至 `elastic_board.storage.sqlite_store.EventStore`。HTTP 路径和数据库表结构保持不变。
+旧版 Python 内部导入路径已调整。例如 `elastic_board.aggregate.DashboardService` 迁至 `elastic_board.services.dashboard.DashboardService`。HTTP 路径和数据库表结构保持不变。
 
 ## Kubernetes 独立部署
 
@@ -98,7 +98,13 @@ export DLROVER_FILTER_OPTIONS_FILE="$PWD/filter-options.yaml"
 python -m elastic_board --host 0.0.0.0 --port 8080
 ```
 
-可将 wheel 复制到目标机器后用 pip 安装。测试时在 backend 目录运行 python -m pip install pytest 和 python -m pytest -q。真实数据库集成测试仅在专用测试库配置 DLROVER_TEST_MYSQL=1 后运行。
+可将 wheel 复制到目标机器后用 pip 安装。
+
+## 测试
+
+在 backend 目录安装 pytest 后，运行 `python -m pytest -q` 执行不依赖数据库的测试。存储集成测试默认跳过。
+
+完整测试请将 DLROVER_MYSQL_* 指向专用 MySQL 8 测试实例和已有连接库，执行 `DLROVER_TEST_MYSQL=1 python -m pytest -q`。每个存储用例都会创建独立的 `elastic_board_test_<随机标识>` 数据库，并在结束后删除该临时库。测试账号需具备这些临时库的建库、删库、表结构变更与读写权限。生产运行账号仍只需 SELECT、INSERT 和 UPDATE。
 
 ## 训练集群接入
 

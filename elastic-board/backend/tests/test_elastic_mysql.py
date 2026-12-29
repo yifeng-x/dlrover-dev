@@ -13,18 +13,16 @@
 
 """Set DLROVER_TEST_MYSQL=1 and DLROVER_MYSQL_* for real MySQL integration."""
 
-import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import delete, event, text
+from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError, TimeoutError
 
 from elastic_board.common.errors import StoreUnavailable
 from elastic_board.storage.db import Database
-from elastic_board.storage.factory import create_store
 from elastic_board.storage.models import (
     ClusterBaseline,
     ElasticEvent,
@@ -94,8 +92,8 @@ def test_mysql_engine_is_lazy_and_does_not_connect_at_startup(monkeypatch):
         TimeoutError("pool exhausted"),
     ],
 )
-def test_mysql_unavailable_is_sanitized(monkeypatch, tmp_path, failure):
-    database = Database("sqlite:///" + str(tmp_path / "pool.db"))
+def test_mysql_unavailable_is_sanitized(monkeypatch, failure):
+    database = Database.from_env(config())
     store = MySQLEventStore(database)
     monkeypatch.setattr(
         database.engine, "connect", MagicMock(side_effect=failure)
@@ -107,64 +105,37 @@ def test_mysql_unavailable_is_sanitized(monkeypatch, tmp_path, failure):
     store.close()
 
 
-def test_transactions_rollback_and_return_connections_to_pool(tmp_path):
-    database = Database("sqlite:///" + str(tmp_path / "pool.db"))
-    store = MySQLEventStore(database)
+def test_transactions_rollback_and_return_connections_to_pool(store):
+    database = store.database
+    database.engine.dispose()
     opened = []
     event.listen(database.engine, "connect", lambda *args: opened.append(1))
-    try:
-        with store.connect() as session:
-            session.execute(
-                text("CREATE TABLE records (uid INTEGER PRIMARY KEY)")
-            )
-        with store.connect() as session:
-            session.execute(text("INSERT INTO records VALUES (1)"))
-        with pytest.raises(ValueError):
-            with store.connect() as session:
-                session.execute(text("INSERT INTO records VALUES (2)"))
-                raise ValueError("Conflicting event_id")
-        with store.connect() as session:
-            assert session.execute(
-                text("SELECT uid FROM records")
-            ).scalars().all() == [1]
-        assert len(opened) == 1
-        assert database.engine.pool.checkedout() == 0
-    finally:
-        store.close()
-
-
-def test_storage_factory_keeps_explicit_sqlite_compatibility(tmp_path):
-    store = create_store("sqlite", str(tmp_path / "legacy.db"))
-    store.health()
-    assert store.jobs() == []
-    with pytest.raises(ValueError):
-        create_store("sqlite")
-
-
-@pytest.fixture
-def mysql():
-    if os.getenv("DLROVER_TEST_MYSQL") != "1":
-        pytest.skip(
-            "Real MySQL: set DLROVER_TEST_MYSQL=1 and connection variables"
-        )
-    # A requested integration run fails, rather than silently skipping a missing driver/DB.
-    store = MySQLEventStore.from_env()
-    store.initialize()
-    yield store
-    store.close()
-
-
-@pytest.fixture
-def mysql_job(mysql):
-    uid = "test-" + uuid.uuid4().hex
-    yield dict(
-        job_uid=uid, job_name="中文训练", cluster="test", namespace="test"
-    )
-    with mysql.connect() as session:
+    with store.connect() as session:
         session.execute(
-            delete(ElasticEvent).where(ElasticEvent.job_uid == uid)
+            text("CREATE TABLE records (uid INTEGER PRIMARY KEY)")
         )
-        session.execute(delete(ElasticJob).where(ElasticJob.uid == uid))
+    with store.connect() as session:
+        session.execute(text("INSERT INTO records VALUES (1)"))
+    with pytest.raises(ValueError):
+        with store.connect() as session:
+            session.execute(text("INSERT INTO records VALUES (2)"))
+            raise ValueError("Conflicting event_id")
+    with store.connect() as session:
+        assert session.execute(
+            text("SELECT uid FROM records")
+        ).scalars().all() == [1]
+    assert len(opened) == 1
+    assert database.engine.pool.checkedout() == 0
+
+
+def test_rejects_non_mysql_connections():
+    with pytest.raises(ValueError, match="requires MySQL"):
+        Database("postgresql://localhost/test")
+
+
+@pytest.fixture
+def mysql_job():
+    return dict(job_uid="test-" + uuid.uuid4().hex, job_name="中文训练", cluster="test", namespace="test")
 
 
 def record(job, event_id):
@@ -178,26 +149,24 @@ def record(job, event_id):
     )
 
 
-def test_real_mysql_two_replicas_deduplicate_concurrently(mysql, mysql_job):
-    second = MySQLEventStore.from_env()
+def test_real_mysql_two_replicas_deduplicate_concurrently(store, second_store, mysql_job):
     value = record(mysql_job, "event-" + uuid.uuid4().hex)
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(
             pool.map(
-                lambda index: (mysql if index % 2 else second).append(value),
+                lambda index: (store if index % 2 else second_store).append(value),
                 range(16),
             )
         )
     assert sum(results) == 1
-    assert second.read(mysql_job["job_uid"])[1] == [value]
+    assert second_store.read(mysql_job["job_uid"])[1] == [value]
     with pytest.raises(ValueError, match="Conflicting"):
-        second.append({**value, "occurred_at": 101})
-    second.close()
+        second_store.append({**value, "occurred_at": 101})
 
 
-def test_real_mysql_lifecycle_is_monotonic_under_concurrency(mysql, mysql_job):
+def test_real_mysql_lifecycle_is_monotonic_under_concurrency(store, mysql_job):
     def update(index):
-        return mysql.register(
+        return store.register(
             dict(
                 mysql_job,
                 status="completed" if index == 15 else "running",
@@ -209,29 +178,29 @@ def test_real_mysql_lifecycle_is_monotonic_under_concurrency(mysql, mysql_job):
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(update, range(16)))
-    stored, _ = mysql.read(mysql_job["job_uid"])
+    stored, _ = store.read(mysql_job["job_uid"])
     assert stored["status"] == "completed"
     assert stored["lifecycle_observed_at"] == 215
 
 
-def test_real_mysql_duplicate_id_does_not_create_orphan_job(mysql, mysql_job):
+def test_real_mysql_duplicate_id_does_not_create_orphan_job(store, mysql_job):
     value = record(mysql_job, "event-" + uuid.uuid4().hex)
-    mysql.append(value)
+    store.append(value)
     other = dict(mysql_job, job_uid="uncommitted-" + uuid.uuid4().hex)
     with pytest.raises(ValueError, match="Conflicting"):
-        mysql.append({**value, "job": other})
+        store.append({**value, "job": other})
     with pytest.raises(KeyError):
-        mysql.read(other["job_uid"])
+        store.read(other["job_uid"])
 
 
-def test_real_mysql_case_sensitive_ids_and_ordering(mysql, mysql_job):
+def test_real_mysql_case_sensitive_ids_and_ordering(store, mysql_job):
     event_id = uuid.uuid4().hex
-    mysql.append(record(mysql_job, event_id + "A"))
-    mysql.append({**record(mysql_job, event_id + "a"), "occurred_at": 90})
-    records = mysql.read(mysql_job["job_uid"])[1]
+    store.append(record(mysql_job, event_id + "A"))
+    store.append({**record(mysql_job, event_id + "a"), "occurred_at": 90})
+    records = store.read(mysql_job["job_uid"])[1]
     assert [r["occurred_at"] for r in records] == [90, 100]
     with pytest.raises(ValueError, match="collision"):
-        mysql.append(
+        store.append(
             {**record(dict(mysql_job, namespace="other"), uuid.uuid4().hex)}
         )
 
@@ -280,90 +249,58 @@ def test_orm_models_compile_to_existing_mysql_schema():
     assert "FOR UPDATE" in query
 
 
-def test_orm_round_trip_updates_ordering_and_rollback(tmp_path, monkeypatch):
-    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-
-    from elastic_board.storage.models import ElasticJob
-
-    # Only adapt the dialect-specific upsert. These SQLite tests verify ORM
-    # behavior, not MySQL locking (covered by opt-in integration tests below).
-    class SQLiteUpsert:
-        def __init__(self, model):
-            self.statement = sqlite_insert(model)
-
-        def values(self, **values):
-            self.statement = self.statement.values(**values)
-            return self
-
-        def on_duplicate_key_update(self, **values):
-            return self.statement.on_conflict_do_update(
-                index_elements=["uid"],
-                set_=values,
-            )
-
-    monkeypatch.setattr(
-        "elastic_board.storage.mysql_store.insert", SQLiteUpsert
+def test_orm_round_trip_updates_ordering_and_rollback(store):
+    store.health()
+    job = dict(
+        job_uid="job", job_name="中文训练", cluster="c", namespace="n"
     )
-    store = MySQLEventStore(Database("sqlite:///" + str(tmp_path / "orm.db")))
-    try:
-        store.initialize()
-        store.health()
-        job = dict(
-            job_uid="job", job_name="中文训练", cluster="c", namespace="n"
+    first = record(job, "first")
+    second = dict(record(job, "second"), occurred_at=90)
+    assert store.append(first)
+    assert store.append(second)
+    assert store.read("job")[1] == [second, first]
+    snapshot = dict(
+        job,
+        status="completed",
+        submitted_at=10,
+        completed_at=120,
+        lifecycle_observed_at=121,
+    )
+    assert store.register(snapshot)
+    assert not store.register(snapshot)
+    assert not store.register(
+        dict(
+            snapshot,
+            status="running",
+            completed_at=None,
+            lifecycle_observed_at=119,
         )
-        first = record(job, "first")
-        second = dict(record(job, "second"), occurred_at=90)
-        assert store.append(first)
-        assert store.append(second)
-        assert store.read("job")[1] == [second, first]
-        snapshot = dict(
-            job,
-            status="completed",
-            submitted_at=10,
-            completed_at=120,
-            lifecycle_observed_at=121,
+    )
+    with pytest.raises(ValueError, match="Conflicting lifecycle"):
+        store.register(
+            dict(snapshot, job_name="should roll back", completed_at=119)
         )
-        assert store.register(snapshot)
-        assert not store.register(snapshot)
-        assert not store.register(
-            dict(
-                snapshot,
-                status="running",
-                completed_at=None,
-                lifecycle_observed_at=119,
-            )
-        )
-        with pytest.raises(ValueError, match="Conflicting lifecycle"):
-            store.register(
-                dict(snapshot, job_name="should roll back", completed_at=119)
-            )
-        stored = store.jobs()[0]
-        assert stored["name"] == "中文训练"
-        assert stored["completed_at"] == 120
-        with pytest.raises(ValueError, match="collision"):
-            store.append(record(dict(job, namespace="other"), "rejected"))
-        assert len(store.read("job")[1]) == 2
-        with store.connect() as session:
-            assert session.get(ElasticJob, "job").status == "completed"
-        with pytest.raises(ValueError, match="Prometheus"):
-            store.append(dict(record(job, "gpu"), event_type="gpu_sample"))
-        assert len(store.read("job")[1]) == 2
-        assert store.database.engine.pool.checkedout() == 0
-    finally:
-        store.close()
+    stored = store.jobs()[0]
+    assert stored["name"] == "中文训练"
+    assert stored["completed_at"] == 120
+    with pytest.raises(ValueError, match="collision"):
+        store.append(record(dict(job, namespace="other"), "rejected"))
+    assert len(store.read("job")[1]) == 2
+    with store.connect() as session:
+        assert session.get(ElasticJob, "job").status == "completed"
+    with pytest.raises(ValueError, match="Prometheus"):
+        store.append(dict(record(job, "gpu"), event_type="gpu_sample"))
+    assert len(store.read("job")[1]) == 2
+    assert store.database.engine.pool.checkedout() == 0
 
 
-def test_mysql_baseline_snapshot_round_trip(mysql):
+def test_mysql_baseline_snapshot_round_trip(store):
     snapshot_id = uuid.uuid4().hex
     cluster = "test-" + snapshot_id
     snapshot = dict(id=snapshot_id, cluster=cluster, resource_pool="共享资源池",
                     kind="disabled", name="中文对比基线", metrics={"gpu_series": [50.5] * 14000})
-    try:
-        assert mysql.save_baseline(snapshot) == snapshot
-        assert mysql.save_baseline(snapshot) == snapshot
-        assert mysql.baselines(cluster, "disabled", "共享资源池") == [snapshot]
-        assert mysql.baselines(cluster.upper(), "disabled", "共享资源池") == []
-        assert mysql.baselines(cluster, "enabled", "共享资源池") == []
-    finally:
-        with mysql.connect() as session:
-            session.execute(delete(ClusterBaseline).where(ClusterBaseline.id == snapshot_id))
+    assert store.save_baseline(snapshot) == snapshot
+    assert store.save_baseline(snapshot) == snapshot
+    assert store.baselines(cluster, "disabled", "共享资源池") == [snapshot]
+    assert store.baselines(cluster.upper(), "disabled", "共享资源池") == []
+    assert store.baselines(cluster, "enabled", "共享资源池") == []
