@@ -2,6 +2,7 @@
 import hashlib
 import json
 
+from elastic_board.common.error_codes import AppErrorCode
 from elastic_board.common.log import logger
 from elastic_board.common.values import finite, text
 from elastic_board.service.overview import period_metrics
@@ -26,7 +27,7 @@ def _baseline_period(form, now):
 
 def preview(service, form):
     if not isinstance(form, dict):
-        raise ValueError("无效的基线设置")
+        raise ValueError(AppErrorCode.INVALID_BASELINE.msg)
 
     cluster = text(form.get("cluster"), "cluster")
     pool = form.get("resource_pool") or ""
@@ -90,7 +91,7 @@ def list_baselines(service, cluster, kind=None, resource_pool=None):
 def save(service, form):
     snapshot = preview(service, form)
     if form.get("preview_id") != snapshot["id"]:
-        raise BaselineConflict("数据已变化，请重新计算后保存")
+        raise BaselineConflict(AppErrorCode.BASELINE_CHANGED.msg)
     saved = service.store.save_baseline(snapshot)
     logger.info("Dashboard baseline saved, id=%s, cluster=%r.", snapshot["id"], snapshot["cluster"])
     return saved

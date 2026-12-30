@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from elastic_board.api.dependencies import Service
 from elastic_board.common.config import get_settings
+from elastic_board.common.error_codes import AppErrorCode
 from elastic_board.integrations.gpu import mock_gpu_metrics
 from elastic_board.schemas.cluster import GPUMetrics, Period
 from elastic_board.schemas.mock import PlatformResponse
@@ -19,7 +20,7 @@ router = APIRouter(tags=["mock"])
 def mock_platform(request: Request, service: Service):
     anchor = get_settings().low_code_mock_baseline_start
     if not anchor:
-        raise HTTPException(404, "NOT_FOUND")
+        raise HTTPException(404, AppErrorCode.NOT_FOUND.code)
     query = parse_qs(request.url.query, keep_blank_values=True)
     respond = (
         mock_low_code.queue_response
@@ -29,7 +30,7 @@ def mock_platform(request: Request, service: Service):
     try:
         return respond(service, query, anchor)
     except ValueError:
-        raise HTTPException(422, "INVALID_FILTER") from None
+        raise HTTPException(422, AppErrorCode.INVALID_FILTER.code) from None
 
 
 @router.get("/mock/gpu-utilization", response_model=GPUMetrics)

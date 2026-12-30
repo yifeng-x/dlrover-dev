@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse
 from elastic_board.api.routers import router
 from elastic_board.bootstrap import runtime
 from elastic_board.common.diagnostics import failure_detail
+from elastic_board.common.error_codes import AppErrorCode
 from elastic_board.common.errors import StoreUnavailable
 from elastic_board.common.log import logger
 from elastic_board.integrations.gpu import GPUUnavailable
@@ -36,7 +37,7 @@ async def _http(request: Request, call_next):
     except Exception as exc:
         # Keep unexpected SQL errors and request data out of server tracebacks.
         logger.error("Unhandled dashboard request, error=%s.", failure_detail(exc))
-        response = JSONResponse({"code": "INTERNAL_ERROR"}, status_code=500)
+        response = JSONResponse({"code": AppErrorCode.INTERNAL_ERROR.code}, status_code=500)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     operation = getattr(request.scope.get("route"), "name", "unknown")
@@ -53,15 +54,15 @@ async def _http(request: Request, call_next):
 
 
 async def _unavailable(request, exc):
-    code = "DATA_UNAVAILABLE"
+    code = AppErrorCode.DATA_UNAVAILABLE.code
     if request.method == "POST":
-        code = "STORE_UNAVAILABLE"
+        code = AppErrorCode.STORE_UNAVAILABLE.code
         if request.url.path.startswith("/api/v1/elastic/baselines"):
-            code = "BASELINE_STORAGE_UNAVAILABLE"
+            code = AppErrorCode.BASELINE_STORAGE_UNAVAILABLE.code
             if isinstance(exc, LowCodeUnavailable):
-                code = "LOW_CODE_TASKS_UNAVAILABLE"
+                code = AppErrorCode.LOW_CODE_TASKS_UNAVAILABLE.code
             elif isinstance(exc, GPUUnavailable):
-                code = "GPU_UTILIZATION_UNAVAILABLE"
+                code = AppErrorCode.GPU_UTILIZATION_UNAVAILABLE.code
     logger.warning("Dashboard unavailable, code=%s, error=%s.", code, failure_detail(exc))
     return JSONResponse({"code": code}, status_code=503)
 
@@ -74,16 +75,20 @@ async def _invalid(request, exc):
             if operation == "synchronize" and any(
                 err["loc"] in (("body", "force"), ("body",)) for err in errors
             ):
-                return JSONResponse({"code": "INVALID_FILTER"}, status_code=422)
+                return JSONResponse({"code": AppErrorCode.INVALID_FILTER.code}, status_code=422)
             if operation in ("preview_baseline", "save_baseline") and not any(
                 err["type"] == "json_invalid" for err in errors
             ):
                 return JSONResponse(
-                    {"code": "INVALID_BASELINE", "message": "无效的基线设置"}, status_code=422
+                    {
+                        "code": AppErrorCode.INVALID_BASELINE.code,
+                        "message": AppErrorCode.INVALID_BASELINE.msg,
+                    },
+                    status_code=422,
                 )
-        return JSONResponse({"code": "INVALID_RECORD"}, status_code=422)
+        return JSONResponse({"code": AppErrorCode.INVALID_RECORD.code}, status_code=422)
     if isinstance(exc, RequestValidationError):
-        return JSONResponse({"code": "INVALID_FILTER"}, status_code=422)
+        return JSONResponse({"code": AppErrorCode.INVALID_FILTER.code}, status_code=422)
     return await _unavailable(request, exc)
 
 
@@ -95,7 +100,7 @@ async def _http_error(request, exc):
 async def _not_found(request, exc):
     if isinstance(exc, HTTPException):
         return await _http_error(request, exc)
-    return JSONResponse({"code": "NOT_FOUND"}, status_code=404)
+    return JSONResponse({"code": AppErrorCode.NOT_FOUND.code}, status_code=404)
 
 
 def create_app(service=None, *, task_sync=None):

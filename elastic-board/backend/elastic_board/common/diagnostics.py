@@ -4,13 +4,21 @@ import json
 import re
 from urllib.error import HTTPError
 
+from elastic_board.common.error_codes import AppErrorCode
 from elastic_board.common.errors import ValidationError
 
 # Only these machine codes may cross the HTTP trust boundary into logs.
 _RESPONSE_CODES = {
-    "INVALID_RECORD", "STORE_UNAVAILABLE", "INVALID_BODY_SIZE",
-    "CONTENT_LENGTH_REQUIRED", "NOT_FOUND", "INVALID_JOB_UID",
-    "INVALID_FILTER", "DATA_UNAVAILABLE", "UNAUTHORIZED", "FORBIDDEN",
+    AppErrorCode.INVALID_RECORD.code,
+    AppErrorCode.STORE_UNAVAILABLE.code,
+    AppErrorCode.INVALID_BODY_SIZE.code,
+    AppErrorCode.CONTENT_LENGTH_REQUIRED.code,
+    AppErrorCode.NOT_FOUND.code,
+    AppErrorCode.INVALID_JOB_UID.code,
+    AppErrorCode.INVALID_FILTER.code,
+    AppErrorCode.DATA_UNAVAILABLE.code,
+    AppErrorCode.UNAUTHORIZED.code,
+    AppErrorCode.FORBIDDEN.code,
 }
 
 

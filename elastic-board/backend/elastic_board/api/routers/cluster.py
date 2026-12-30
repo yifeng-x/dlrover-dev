@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from elastic_board.api.body import JSONRoute
 from elastic_board.api.dependencies import Service
+from elastic_board.common.error_codes import AppErrorCode
 from elastic_board.common.filter_options import filter_options
 from elastic_board.schemas.cluster import (
     Baseline,
@@ -24,7 +25,7 @@ def filters():
     try:
         return {"items": filter_options()}
     except ValueError:
-        raise HTTPException(503, "FILTER_OPTIONS_UNAVAILABLE") from None
+        raise HTTPException(503, AppErrorCode.FILTER_OPTIONS_UNAVAILABLE.code) from None
 
 
 @router.get("/overview", response_model=Overview)
@@ -47,7 +48,9 @@ def _baseline(action, service, value: BaselineForm):
     except baseline_service.BaselineConflict as exc:
         raise HTTPException(409, {"message": str(exc)}) from None
     except ValueError as exc:
-        raise HTTPException(422, {"code": "INVALID_BASELINE", "message": str(exc)}) from None
+        raise HTTPException(
+            422, {"code": AppErrorCode.INVALID_BASELINE.code, "message": str(exc)}
+        ) from None
 
 
 @router.post("/baselines/preview", response_model=Baseline)
