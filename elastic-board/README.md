@@ -21,7 +21,7 @@
 | [后端](backend/README.md) | backend/.env 和 backend/filter-options.yaml | 127.0.0.1:8080 |
 | [前端](frontend/README.md) | frontend/.env 中的 DASHBOARD_BACKEND | 127.0.0.1:8081 |
 
-在各自目录复制 .env.example 为 .env，按对应说明填写配置，分别执行 `docker compose up -d --build`。更新或停止其中一个项目不会操作另一个项目。
+在各自目录复制 .env 为 .env，按对应说明填写配置，分别执行 `docker compose up -d --build`。更新或停止其中一个项目不会操作另一个项目。
 
 跨主机时通过内网网关发布后端，将前端 DASHBOARD_BACKEND 指向该网关源地址。浏览器只访问前端，Master 直接向后端上报。前端不需要数据库密码。
 

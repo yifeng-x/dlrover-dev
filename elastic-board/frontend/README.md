@@ -50,7 +50,7 @@ kubectl --context "$CTX" -n "$NS" port-forward service/elastic-board-web 18081:8
 
 ## Docker Compose
 
-在前端主机执行 `cp .env.example .env`，填写 DASHBOARD_BACKEND，例如 `https://board-api.example.com`。必须是 Nginx 容器可解析和访问的源地址，包含协议和可选端口，不带路径或尾部斜杠。不要使用 localhost 指向其他容器或主机。HTTPS 需要容器信任后端证书。
+在前端主机执行 `cp .env .env`，填写 DASHBOARD_BACKEND，例如 `https://board-api.example.com`。必须是 Nginx 容器可解析和访问的源地址，包含协议和可选端口，不带路径或尾部斜杠。不要使用 localhost 指向其他容器或主机。HTTPS 需要容器信任后端证书。
 
 ```bash
 docker compose up -d --build

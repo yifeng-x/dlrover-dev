@@ -7,8 +7,19 @@ from contextlib import closing
 import pytest
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from elastic_board.common.config import MySQLSettings, Settings, get_settings
 from elastic_board.storage.db import Database
 from elastic_board.storage.mysql_store import MySQLEventStore
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch, tmp_path):
+    # Never use a developer's .env for an integration test.
+    for model in (Settings, MySQLSettings):
+        monkeypatch.setitem(model.model_config, "env_file", tmp_path / ".env")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture

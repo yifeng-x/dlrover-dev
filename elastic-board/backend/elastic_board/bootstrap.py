@@ -2,7 +2,7 @@
 
 from contextlib import ExitStack, contextmanager
 
-from elastic_board.common.config import Settings
+from elastic_board.common.config import get_settings
 from elastic_board.common.log import logger
 from elastic_board.integrations.prometheus import PrometheusBenefits
 from elastic_board.service.dashboard import DashboardService
@@ -13,7 +13,7 @@ from elastic_board.storage.mysql_store import MySQLEventStore
 def _service(cleanup):
     store = MySQLEventStore.from_env()
     cleanup.callback(store.close)
-    settings = Settings.from_env()
+    settings = get_settings()
     url = settings.prometheus_url
     token = settings.prometheus_token
     metrics = PrometheusBenefits(url, token.get_secret_value() if token else None) if url else None

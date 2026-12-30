@@ -5,6 +5,7 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy import text
 
+from elastic_board.common.config import get_settings
 from elastic_board.service.baselines import preview
 from elastic_board.service.dashboard import DashboardService
 
@@ -208,6 +209,7 @@ def test_real_api_with_mock_platform_and_master_records(serve, store, monkeypatc
             urlopen(endpoint, timeout=4)
         assert unavailable.value.code == 404
         monkeypatch.setenv("DLROVER_LOW_CODE_MOCK_BASELINE_START", "2026-11-25 09:00:00")
+        get_settings.cache_clear()
         form = dict(cluster="test", resource_pool="A", start=anchor, end=anchor+7200,
                     name="historical", confirmed=True, kind="disabled")
         snapshot = api("baselines/preview", form)
@@ -267,6 +269,7 @@ def test_preview_identifies_unavailable_dependency(serve, monkeypatch):
         check("LOW_CODE_TASKS_UNAVAILABLE")
         monkeypatch.setattr("elastic_board.service.overview.finished_tasks", lambda *args: [])
         monkeypatch.setenv("DLROVER_GPU_UTILIZATION_URL", endpoint + "/unconfigured")
+        get_settings.cache_clear()
         check("GPU_UTILIZATION_UNAVAILABLE")
 
         def unavailable(**filters):

@@ -18,7 +18,7 @@ import math
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
-from elastic_board.common.config import Settings
+from elastic_board.common.config import get_settings
 from elastic_board.common.diagnostics import failure_detail
 from elastic_board.common.errors import ValidationError
 from elastic_board.common.log import logger
@@ -218,7 +218,7 @@ class PrometheusBenefits:
         except (OSError, ValueError, TypeError, KeyError) as exc:
             logger.warning("GPU device counts unavailable, error=%s.", failure_detail(exc))
 
-        query = Settings.from_env().gpu_resource_query
+        query = get_settings().gpu_resource_query
         if query:
             try:
                 jobs = resource_history(query, {"running_jobs", "queued_jobs"})

@@ -1,10 +1,11 @@
 """Typed deployment settings. Only read explicitly declared environment variables."""
 
-import os
+from collections.abc import Mapping
+from functools import lru_cache
 from pathlib import Path
-from typing import ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8080
@@ -12,23 +13,39 @@ MAX_BODY_BYTES = 1024 * 1024
 BODY_TIMEOUT_SECONDS = 5
 
 
-class EnvironmentSettings(BaseModel):
-    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
-    prefix: ClassVar[str] = "DLROVER_"
+class EnvironmentSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="DLROVER_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        dotenv_filtering="only_existing",
+        extra="ignore",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
 
     @classmethod
-    def from_env(cls, environ=None):
-        env = os.environ if environ is None else environ
-        values = {}
-        for field in cls.model_fields:
-            key = cls.prefix + field.upper()
-            if key in env:
-                values[field] = env[key]
-        return cls.model_validate(values)
+    def from_env(cls, environ: Mapping[str, str] | None = None):
+        if environ is None:
+            return cls()
+
+        # An explicit mapping replaces all deployment sources, even for missing keys.
+        class IsolatedSettings(cls):
+            @classmethod
+            def settings_customise_sources(cls, settings_cls, init_settings, **kwargs):
+                return (init_settings,)
+
+        prefix = cls.model_config["env_prefix"]
+        values = {
+            field: environ[key]
+            for field in cls.model_fields
+            if (key := prefix + field.upper()) in environ
+        }
+        return IsolatedSettings(_env_file=None, **values)
 
 
 class MySQLSettings(EnvironmentSettings):
-    prefix = "DLROVER_MYSQL_"
+    model_config = SettingsConfigDict(env_prefix="DLROVER_MYSQL_")
     host: str = Field(min_length=1)
     user: str = Field(min_length=1)
     password: SecretStr = Field(min_length=1)
@@ -69,3 +86,9 @@ class Settings(EnvironmentSettings):
     @classmethod
     def trim(cls, value):
         return value.strip()
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Share one platform configuration per process. ConfigMap contents stay dynamic."""
+    return Settings()

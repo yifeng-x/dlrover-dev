@@ -1,0 +1,1728 @@
+{
+  "info": {
+    "name": "弹性看板后端接口测试",
+    "description": "仅在隔离测试库运行。按 A 至 F 顺序执行，包含上报、基线写入及异步同步。需选择配套环境。",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "A 探针与配置",
+      "item": [
+        {
+          "name": "01 进程存活",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/healthz",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "healthz"
+              ]
+            },
+            "description": "01 进程存活"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('01 进程存活', () => {",
+                  "  pm.expect(payload.status === 'alive').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "02 数据库就绪",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/readyz",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "readyz"
+              ]
+            },
+            "description": "02 数据库就绪"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('02 数据库就绪', () => {",
+                  "  pm.expect(payload.status === 'ready').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "03 集群与资源池",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/filter-options",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "filter-options"
+              ]
+            },
+            "description": "03 集群与资源池"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('03 集群与资源池', () => {",
+                  "  pm.expect(payload.items.some(x => x.cluster === pm.environment.get('cluster') && x.resource_pools.includes(pm.environment.get('pool')))).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "B Master 上报与任务分析",
+      "item": [
+        {
+          "name": "04 注册已完成作业",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/job-snapshots",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "job-snapshots"
+              ]
+            },
+            "description": "每次发送会生成新 jobUid，供本组后续请求复用。",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"job_uid\": \"{{jobUid}}\",\n  \"job_name\": \"test-train\",\n  \"cluster\": \"{{masterCluster}}\",\n  \"namespace\": \"{{jobUid}}\",\n  \"job_type\": \"ElasticJob\",\n  \"resource_pool\": \"{{masterPool}}\",\n  \"elasticity_enabled\": true,\n  \"status\": \"completed\",\n  \"submitted_at\": 1735696800,\n  \"completed_at\": 1735700400,\n  \"lifecycle_observed_at\": 1735700410\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('jobUid', 'board-' + pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('04 注册已完成作业', () => {",
+                  "  pm.expect(payload.recorded === true && payload.inserted === true).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "04a 忽略过期快照",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/job-snapshots",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "job-snapshots"
+              ]
+            },
+            "description": "04a 忽略过期快照",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"job_uid\": \"{{jobUid}}\",\n  \"job_name\": \"test-train\",\n  \"cluster\": \"{{masterCluster}}\",\n  \"namespace\": \"{{jobUid}}\",\n  \"job_type\": \"ElasticJob\",\n  \"resource_pool\": \"{{masterPool}}\",\n  \"elasticity_enabled\": true,\n  \"status\": \"running\",\n  \"submitted_at\": 1735696800,\n  \"lifecycle_observed_at\": 1735696900\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('04a 忽略过期快照', () => {",
+                  "  pm.expect(payload.recorded === true && payload.inserted === false).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "05 写入评估事件",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "events"
+              ]
+            },
+            "description": "05 写入评估事件",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"schema_version\": 1,\n  \"event_id\": \"evt-{{jobUid}}\",\n  \"event_type\": \"evaluated\",\n  \"occurred_at\": 1735697400,\n  \"plan_id\": \"plan-1\",\n  \"job\": {\n    \"job_uid\": \"{{jobUid}}\",\n    \"job_name\": \"test-train\",\n    \"cluster\": \"{{masterCluster}}\",\n    \"namespace\": \"{{jobUid}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('05 写入评估事件', () => {",
+                  "  pm.expect(payload.recorded === true && payload.inserted === true).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "05a 重发同一事件",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "events"
+              ]
+            },
+            "description": "05a 重发同一事件",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"schema_version\": 1,\n  \"event_id\": \"evt-{{jobUid}}\",\n  \"event_type\": \"evaluated\",\n  \"occurred_at\": 1735697400,\n  \"plan_id\": \"plan-1\",\n  \"job\": {\n    \"job_uid\": \"{{jobUid}}\",\n    \"job_name\": \"test-train\",\n    \"cluster\": \"{{masterCluster}}\",\n    \"namespace\": \"{{jobUid}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('05a 重发同一事件', () => {",
+                  "  pm.expect(payload.recorded === true && payload.inserted === false).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "05b 拒绝同 ID 不同内容",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "events"
+              ]
+            },
+            "description": "05b 拒绝同 ID 不同内容",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"schema_version\": 1,\n  \"event_id\": \"evt-{{jobUid}}\",\n  \"event_type\": \"evaluated\",\n  \"occurred_at\": 1735697401,\n  \"plan_id\": \"plan-1\",\n  \"job\": {\n    \"job_uid\": \"{{jobUid}}\",\n    \"job_name\": \"test-train\",\n    \"cluster\": \"{{masterCluster}}\",\n    \"namespace\": \"{{jobUid}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('05b 拒绝同 ID 不同内容', () => {",
+                  "  pm.expect(payload.code === 'INVALID_RECORD').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "06 过滤任务列表",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/jobs?cluster={{masterCluster}}&resource_pool={{masterPool}}&job_type=ElasticJob",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "jobs"
+              ],
+              "query": [
+                {
+                  "key": "cluster",
+                  "value": "{{masterCluster}}"
+                },
+                {
+                  "key": "resource_pool",
+                  "value": "{{masterPool}}"
+                },
+                {
+                  "key": "job_type",
+                  "value": "ElasticJob"
+                }
+              ]
+            },
+            "description": "06 过滤任务列表"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('06 过滤任务列表', () => {",
+                  "  pm.expect(payload.items.some(x => x.uid === vars.get('jobUid') && x.status === 'completed')).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "07 查询任务详情",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/jobs/{{jobUid}}/dashboard",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "jobs",
+                "{{jobUid}}",
+                "dashboard"
+              ]
+            },
+            "description": "07 查询任务详情"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('07 查询任务详情', () => {",
+                  "  pm.expect(payload.job.uid === vars.get('jobUid') && payload.jct.actual_seconds === 3600 && payload.events.length === 1 && payload.events[0].plan_id === 'plan-1').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "08 按提交时间统计 JCT",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/jct-statistics?cluster={{masterCluster}}&namespace={{jobUid}}&submitted_from=1735696800&submitted_to=1735700400&elasticity_enabled=true",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "jct-statistics"
+              ],
+              "query": [
+                {
+                  "key": "cluster",
+                  "value": "{{masterCluster}}"
+                },
+                {
+                  "key": "namespace",
+                  "value": "{{jobUid}}"
+                },
+                {
+                  "key": "submitted_from",
+                  "value": "1735696800"
+                },
+                {
+                  "key": "submitted_to",
+                  "value": "1735700400"
+                },
+                {
+                  "key": "elasticity_enabled",
+                  "value": "true"
+                }
+              ]
+            },
+            "description": "08 按提交时间统计 JCT"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('08 按提交时间统计 JCT', () => {",
+                  "  pm.expect(payload.total_jobs === 1 && payload.measured_jobs === 1 && payload.mean_seconds === 3600 && payload.p95_seconds === 3600).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "C 低开平台与集群总览",
+      "item": [
+        {
+          "name": "09 模拟完成任务",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/metrics-manage/v1/finished-task-list?clusterName={{cluster}}&startDate=2025-01-01&endDate=2025-01-01",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "metrics-manage",
+                "v1",
+                "finished-task-list"
+              ],
+              "query": [
+                {
+                  "key": "clusterName",
+                  "value": "{{cluster}}"
+                },
+                {
+                  "key": "startDate",
+                  "value": "2025-01-01"
+                },
+                {
+                  "key": "endDate",
+                  "value": "2025-01-01"
+                }
+              ]
+            },
+            "description": "09 模拟完成任务"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('09 模拟完成任务', () => {",
+                  "  pm.expect(payload.returnCode === 'SUC0000' && payload.body.length === 2).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "10 模拟排队统计",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/metrics-manage/v1/queue-info-metrics?clusterName={{cluster}}&startDate=2025-01-01&endDate=2025-01-01",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "metrics-manage",
+                "v1",
+                "queue-info-metrics"
+              ],
+              "query": [
+                {
+                  "key": "clusterName",
+                  "value": "{{cluster}}"
+                },
+                {
+                  "key": "startDate",
+                  "value": "2025-01-01"
+                },
+                {
+                  "key": "endDate",
+                  "value": "2025-01-01"
+                }
+              ]
+            },
+            "description": "10 模拟排队统计"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('10 模拟排队统计', () => {",
+                  "  pm.expect(payload.body[0].queueTaskCount === 1 && payload.body[0].commonQueueTotalDuration === 5).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "11 模拟 GPU 利用率",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/mock/gpu-utilization?cluster={{cluster}}&resource_pool={{pool}}&start=1735696800&end=1735704000",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "mock",
+                "gpu-utilization"
+              ],
+              "query": [
+                {
+                  "key": "cluster",
+                  "value": "{{cluster}}"
+                },
+                {
+                  "key": "resource_pool",
+                  "value": "{{pool}}"
+                },
+                {
+                  "key": "start",
+                  "value": "1735696800"
+                },
+                {
+                  "key": "end",
+                  "value": "1735704000"
+                }
+              ]
+            },
+            "description": "11 模拟 GPU 利用率"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('11 模拟 GPU 利用率', () => {",
+                  "  pm.expect(payload.gpu_source === 'mock' && payload.gpu_series.length === 24 && payload.gpu_coverage === 100).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "12 集群总览",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/overview?cluster={{cluster}}&resource_pool={{pool}}&start=1735696800&end=1735704000",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "overview"
+              ],
+              "query": [
+                {
+                  "key": "cluster",
+                  "value": "{{cluster}}"
+                },
+                {
+                  "key": "resource_pool",
+                  "value": "{{pool}}"
+                },
+                {
+                  "key": "start",
+                  "value": "1735696800"
+                },
+                {
+                  "key": "end",
+                  "value": "1735704000"
+                }
+              ]
+            },
+            "description": "12 集群总览"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('12 集群总览', () => {",
+                  "  pm.expect(payload.jobs.length === 2 && payload.metrics.measured_jobs === 2 && payload.metrics.mean_seconds === 4200 && payload.metrics.p95_seconds === 4800 && payload.metrics.queue.waitMinutes === 5 && payload.metrics.queue_p50_seconds === 150 && payload.metrics.gpu_source === 'mock').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "D 基线预览与保存",
+      "item": [
+        {
+          "name": "13 预览非弹性基线",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/baselines/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "baselines",
+                "preview"
+              ]
+            },
+            "description": "每次预览生成新名称，成功后将 id 和 cutoff 写入集合变量。",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{baselineName}}\",\n  \"cluster\": \"{{cluster}}\",\n  \"resource_pool\": \"{{pool}}\",\n  \"kind\": \"disabled\",\n  \"start\": 1735696800,\n  \"end\": 1735704000,\n  \"confirmed\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('baselineName', 'baseline-' + pm.variables.replaceIn('{{$guid}}'));",
+                  "pm.collectionVariables.unset('previewId');",
+                  "pm.collectionVariables.unset('previewCutoff');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('13 预览非弹性基线', () => {",
+                  "  pm.expect(payload.metrics.mean_seconds === 4200 && payload.id.length === 64 && payload.cutoff >= payload.end).to.equal(true);",
+                  "});",
+                  "if (pm.response.code === 200 && payload.id && Number.isFinite(payload.cutoff)) {",
+                  "  vars.set('previewId', payload.id);",
+                  "  vars.set('previewCutoff', payload.cutoff);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "13a 预览未落库",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/baselines?cluster={{cluster}}&resource_pool={{pool}}&kind=disabled",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "baselines"
+              ],
+              "query": [
+                {
+                  "key": "cluster",
+                  "value": "{{cluster}}"
+                },
+                {
+                  "key": "resource_pool",
+                  "value": "{{pool}}"
+                },
+                {
+                  "key": "kind",
+                  "value": "disabled"
+                }
+              ]
+            },
+            "description": "13a 预览未落库"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('13a 预览未落库', () => {",
+                  "  pm.expect(!!vars.get('previewId') && payload.items.every(x => x.id !== vars.get('previewId'))).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "14a 修改名称触发冲突",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/baselines",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "baselines"
+              ]
+            },
+            "description": "14a 修改名称触发冲突",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{baselineName}}-changed\",\n  \"cluster\": \"{{cluster}}\",\n  \"resource_pool\": \"{{pool}}\",\n  \"kind\": \"disabled\",\n  \"start\": 1735696800,\n  \"end\": 1735704000,\n  \"confirmed\": true,\n  \"preview_id\": \"{{previewId}}\",\n  \"preview_cutoff\": {{previewCutoff}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', () => pm.response.to.have.status(409));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('14a 修改名称触发冲突', () => {",
+                  "  pm.expect(payload.message === '数据已变化，请重新计算后保存').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "14 保存基线",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/baselines",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "baselines"
+              ]
+            },
+            "description": "14 保存基线",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{baselineName}}\",\n  \"cluster\": \"{{cluster}}\",\n  \"resource_pool\": \"{{pool}}\",\n  \"kind\": \"disabled\",\n  \"start\": 1735696800,\n  \"end\": 1735704000,\n  \"confirmed\": true,\n  \"preview_id\": \"{{previewId}}\",\n  \"preview_cutoff\": {{previewCutoff}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('14 保存基线', () => {",
+                  "  pm.expect(payload.id === vars.get('previewId') && payload.cutoff === Number(vars.get('previewCutoff')) && payload.metrics.mean_seconds === 4200).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "14b 重复保存",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/baselines",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "baselines"
+              ]
+            },
+            "description": "14b 重复保存",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{baselineName}}\",\n  \"cluster\": \"{{cluster}}\",\n  \"resource_pool\": \"{{pool}}\",\n  \"kind\": \"disabled\",\n  \"start\": 1735696800,\n  \"end\": 1735704000,\n  \"confirmed\": true,\n  \"preview_id\": \"{{previewId}}\",\n  \"preview_cutoff\": {{previewCutoff}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('14b 重复保存', () => {",
+                  "  pm.expect(payload.id === vars.get('previewId') && payload.cutoff === Number(vars.get('previewCutoff')) && payload.metrics.mean_seconds === 4200).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "15 回查唯一快照",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/baselines?cluster={{cluster}}&resource_pool={{pool}}&kind=disabled",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "baselines"
+              ],
+              "query": [
+                {
+                  "key": "cluster",
+                  "value": "{{cluster}}"
+                },
+                {
+                  "key": "resource_pool",
+                  "value": "{{pool}}"
+                },
+                {
+                  "key": "kind",
+                  "value": "disabled"
+                }
+              ]
+            },
+            "description": "15 回查唯一快照"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('15 回查唯一快照', () => {",
+                  "  pm.expect(payload.items.filter(x => x.id === vars.get('previewId')).length === 1).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "E 异步任务同步",
+      "item": [
+        {
+          "name": "16 强制同步",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/task-sync",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "task-sync"
+              ]
+            },
+            "description": "16 强制同步",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cluster\": \"{{cluster}}\",\n  \"resource_pool\": \"{{pool}}\",\n  \"history_day\": 20089,\n  \"force\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('pollCount', 0);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', () => pm.response.to.have.status(202));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('16 强制同步', () => {",
+                  "  pm.expect(payload.state === 'running').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "17 轮询同步结果",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/task-sync?cluster={{cluster}}&resource_pool={{pool}}&history_day=20089",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "task-sync"
+              ],
+              "query": [
+                {
+                  "key": "cluster",
+                  "value": "{{cluster}}"
+                },
+                {
+                  "key": "resource_pool",
+                  "value": "{{pool}}"
+                },
+                {
+                  "key": "history_day",
+                  "value": "20089"
+                }
+              ]
+            },
+            "description": "Runner 中每秒重试，最多 30 次。手动 Send 时请重复发送至 done。"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('17 轮询同步结果', () => {",
+                  "  pm.expect(payload.state === 'running' || (payload.state === 'done' && Number.isFinite(payload.last_success_at))).to.equal(true);",
+                  "});",
+                  "if (payload.state === 'running') {",
+                  "  const count = Number(vars.get('pollCount') || 0) + 1;",
+                  "  vars.set('pollCount', count);",
+                  "  pm.test('轮询未超过 30 次', () => pm.expect(count).to.be.below(30));",
+                  "  if (count < 30) {",
+                  "    pm.execution.setNextRequest(pm.info.requestName);",
+                  "    setTimeout(() => {}, 1000);",
+                  "  }",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "17a 复用同步缓存",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/task-sync",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "task-sync"
+              ]
+            },
+            "description": "17a 复用同步缓存",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cluster\": \"{{cluster}}\",\n  \"resource_pool\": \"{{pool}}\",\n  \"history_day\": 20089,\n  \"force\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('17a 复用同步缓存', () => {",
+                  "  pm.expect(payload.state === 'done' && payload.cached === true).to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "F 异常与边界",
+      "item": [
+        {
+          "name": "F1 缺失任务",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/jobs/missing-{{$guid}}/dashboard",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "jobs",
+                "missing-{{$guid}}",
+                "dashboard"
+              ]
+            },
+            "description": "F1 缺失任务"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('F1 缺失任务', () => {",
+                  "  pm.expect(payload.code === 'JOB_NOT_FOUND').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F2 重复筛选项",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/jobs?cluster=a&cluster=b",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "jobs"
+              ],
+              "query": [
+                {
+                  "key": "cluster",
+                  "value": "a"
+                },
+                {
+                  "key": "cluster",
+                  "value": "b"
+                }
+              ]
+            },
+            "description": "F2 重复筛选项"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('F2 重复筛选项', () => {",
+                  "  pm.expect(payload.code === 'INVALID_FILTER').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F3 缺失提交上界",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/jct-statistics?submitted_from=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "jct-statistics"
+              ],
+              "query": [
+                {
+                  "key": "submitted_from",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "F3 缺失提交上界"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('F3 缺失提交上界', () => {",
+                  "  pm.expect(payload.code === 'INVALID_FILTER').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F4 无效统计区间",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/overview?cluster={{cluster}}&resource_pool={{pool}}&start=10&end=10",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "overview"
+              ],
+              "query": [
+                {
+                  "key": "cluster",
+                  "value": "{{cluster}}"
+                },
+                {
+                  "key": "resource_pool",
+                  "value": "{{pool}}"
+                },
+                {
+                  "key": "start",
+                  "value": "10"
+                },
+                {
+                  "key": "end",
+                  "value": "10"
+                }
+              ]
+            },
+            "description": "F4 无效统计区间"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('F4 无效统计区间', () => {",
+                  "  pm.expect(payload.code === 'INVALID_FILTER').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F5 事件缺少必填项",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "events"
+              ]
+            },
+            "description": "F5 事件缺少必填项",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"schema_version\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('F5 事件缺少必填项', () => {",
+                  "  pm.expect(payload.code === 'INVALID_RECORD').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F6 缺少观测时间",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/job-snapshots",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "job-snapshots"
+              ]
+            },
+            "description": "F6 缺少观测时间",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"job_uid\": \"x\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('F6 缺少观测时间', () => {",
+                  "  pm.expect(payload.code === 'INVALID_RECORD').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F7 force 类型错误",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/task-sync",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "task-sync"
+              ]
+            },
+            "description": "F7 force 类型错误",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"force\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('F7 force 类型错误', () => {",
+                  "  pm.expect(payload.code === 'INVALID_FILTER').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F8 未确认基线",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/baselines/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "baselines",
+                "preview"
+              ]
+            },
+            "description": "F8 未确认基线",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"invalid\",\n  \"cluster\": \"{{cluster}}\",\n  \"resource_pool\": \"{{pool}}\",\n  \"kind\": \"disabled\",\n  \"start\": 1735696800,\n  \"end\": 1735704000,\n  \"confirmed\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('F8 未确认基线', () => {",
+                  "  pm.expect(payload.code === 'INVALID_BASELINE').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F9 未知路径",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/unknown",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "unknown"
+              ]
+            },
+            "description": "F9 未知路径"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('F9 未知路径', () => {",
+                  "  pm.expect(payload.code === 'NOT_FOUND').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F10 空请求体",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/elastic/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "elastic",
+                "events"
+              ]
+            },
+            "description": "F10 空请求体",
+            "body": {
+              "mode": "raw",
+              "raw": "",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 413', () => pm.response.to.have.status(413));",
+                  "const payload = pm.response.json();",
+                  "const vars = pm.collectionVariables;",
+                  "pm.test('F10 空请求体', () => {",
+                  "  pm.expect(payload.code === 'INVALID_BODY_SIZE').to.equal(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "jobUid",
+      "value": ""
+    },
+    {
+      "key": "baselineName",
+      "value": ""
+    },
+    {
+      "key": "previewId",
+      "value": ""
+    },
+    {
+      "key": "previewCutoff",
+      "value": ""
+    },
+    {
+      "key": "pollCount",
+      "value": ""
+    }
+  ]
+}

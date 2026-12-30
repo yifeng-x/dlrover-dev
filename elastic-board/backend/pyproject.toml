@@ -9,7 +9,10 @@ requires-python = ">=3.10"
 dynamic = ["dependencies"]
 
 [project.scripts]
-elastic-board = "elastic_board.__main__:main"
+elastic-board = "main:main"
+
+[tool.setuptools]
+py-modules = ["main"]
 
 [tool.setuptools.packages.find]
 include = ["elastic_board", "elastic_board.*"]

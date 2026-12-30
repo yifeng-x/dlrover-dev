@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from elastic_board.common.config import Settings
+from elastic_board.common.config import get_settings
 from elastic_board.common.log import logger
 from elastic_board.domain.job_classification import classify_job
 
@@ -84,7 +84,7 @@ def kubernetes_get(path, timeout):
 
 
 def local_cluster_name():
-    return Settings.from_env().cluster
+    return get_settings().cluster
 
 
 def cluster_elasticjobs(namespace):

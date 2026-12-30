@@ -3,7 +3,7 @@ import threading
 
 import yaml
 
-from elastic_board.common.config import Settings
+from elastic_board.common.config import get_settings
 from elastic_board.common.log import logger
 
 _log_lock = threading.Lock()
@@ -12,7 +12,7 @@ _last_config = None
 
 def filter_options():
     global _last_config
-    path = Settings.from_env().filter_options_file
+    path = get_settings().filter_options_file
     # Serialize reads so concurrent requests report config changes in order.
     with _log_lock:
         try:

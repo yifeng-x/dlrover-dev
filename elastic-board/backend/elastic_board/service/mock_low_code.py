@@ -2,7 +2,7 @@
 from collections import defaultdict
 from datetime import datetime, timedelta
 
-from elastic_board.common.config import Settings
+from elastic_board.common.config import get_settings
 from elastic_board.common.errors import StoreUnavailable
 from elastic_board.common.filter_options import filter_options
 from elastic_board.common.values import finite
@@ -61,7 +61,7 @@ def finished_task_response(service, query, baseline_start):
 
 def _cluster_tasks(service, cluster, start, end, anchor):
     rows = []
-    fixture_pool = Settings.from_env().low_code_mock_pool
+    fixture_pool = get_settings().low_code_mock_pool
     now = service.clock()
 
     def wall_time(seconds):

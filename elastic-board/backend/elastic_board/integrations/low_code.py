@@ -5,7 +5,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
-from elastic_board.common.config import Settings
+from elastic_board.common.config import get_settings
 from elastic_board.common.diagnostics import failure_detail
 from elastic_board.common.errors import StoreUnavailable, ValidationError
 from elastic_board.common.log import logger
@@ -33,7 +33,7 @@ QUEUE_PATH = "/api/metrics-manage/v1/queue-info-metrics"
 
 
 def _platform_url(path):
-    settings = Settings.from_env()
+    settings = get_settings()
     if settings.low_code_mock:
         base = settings.low_code_mock_url or "http://127.0.0.1:8080"
     else:
